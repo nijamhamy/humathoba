@@ -1,27 +1,24 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
     Calendar,
     MapPin,
     Clock,
     Plus,
     X,
-    Edit,
+    Pencil,
     Trash2,
     Loader2,
-    ArrowLeft,
-    LayoutDashboard,
     Users,
-    FileText,
-    Image as ImageIcon,
-    Vote,
-    Video,
-    Globe,
-    LogOut,
     CheckCircle2,
     XCircle,
+    Search,
+    RefreshCw,
+    AlertCircle,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
+import AdminLayout from '../../components/layout/AdminLayout';
+import { useToast } from '../../components/ui/ToastProvider';
+import { generateUniqueSlug, getLocalDateISO } from '../../utils/imageUtils';
 
 const CATEGORY_OPTIONS = ['Convention', 'Reunion', 'Meeting', 'Workshop', 'Ceremony', 'Sports', 'Other'];
 
@@ -34,28 +31,37 @@ const emptyEvent = {
     location: '',
 };
 
+const formatTime12h = (timeStr) => {
+    if (!timeStr) return '';
+    const [hStr, mStr] = String(timeStr).split(':');
+    const h = parseInt(hStr, 10);
+    if (Number.isNaN(h)) return timeStr;
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    const hour12 = h % 12 || 12;
+    return `${hour12}:${mStr || '00'} ${ampm}`;
+};
+
 export default function AdminEvents() {
-    const navigate = useNavigate();
+    const { toast, confirm } = useToast();
+
     const [events, setEvents] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [fetchError, setFetchError] = useState('');
     const [saving, setSaving] = useState(false);
+
+    const [searchTerm, setSearchTerm] = useState('');
+    const [timeFilter, setTimeFilter] = useState('all'); // 'all' | 'upcoming' | 'past'
 
     const [showModal, setShowModal] = useState(false);
     const [editingId, setEditingId] = useState(null);
     const [formData, setFormData] = useState(emptyEvent);
 
-    // RSVP counts per event: { [eventId]: { attending: n, not_attending: n } }
     const [rsvpCounts, setRsvpCounts] = useState({});
-
-    // Attendance modal: { event, attending: [], notAttending: [], loading }
     const [attendanceModal, setAttendanceModal] = useState(null);
 
-    useEffect(() => {
-        fetchEvents();
-    }, []);
-
-    const fetchEvents = async () => {
-        setLoading(true);
+    const fetchEvents = useCallback(async (silent = false) => {
+        if (!silent) setLoading(true);
+        setFetchError('');
         try {
             const { data, error } = await supabase
                 .from('events')
@@ -65,7 +71,6 @@ export default function AdminEvents() {
             if (error) throw error;
             setEvents(data || []);
 
-            // Fetch RSVP counts for all events in one go
             const { data: rsvpData, error: rsvpErr } = await supabase
                 .from('event_rsvps')
                 .select('event_id, status');
@@ -81,12 +86,28 @@ export default function AdminEvents() {
             }
         } catch (err) {
             console.error('Error loading events:', err);
+            setFetchError(err?.message || 'Failed to load events.');
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
 
-    // Open the modal showing everyone who has responded (attending / not attending)
+    useEffect(() => {
+        fetchEvents();
+    }, [fetchEvents]);
+
+    useEffect(() => {
+        if (!showModal && !attendanceModal) return;
+        const onKeyDown = (e) => {
+            if (e.key === 'Escape') {
+                if (showModal && !saving) closeModal();
+                else if (attendanceModal) setAttendanceModal(null);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [showModal, saving, attendanceModal]);
+
     const openAttendanceModal = async (ev) => {
         setAttendanceModal({ event: ev, attending: [], notAttending: [], loading: true });
         try {
@@ -102,7 +123,7 @@ export default function AdminEvents() {
             const notAttending = (data || []).filter((r) => r.status === 'not_attending');
             setAttendanceModal({ event: ev, attending, notAttending, loading: false });
         } catch (err) {
-            alert('Failed to load attendance list: ' + err.message);
+            toast.error(`Failed to load attendance list: ${err?.message}`);
             setAttendanceModal(null);
         }
     };
@@ -134,312 +155,342 @@ export default function AdminEvents() {
 
     const handleSaveEvent = async (e) => {
         e.preventDefault();
+        if (!formData.title.trim()) {
+            toast.error('Please enter an event title.');
+            return;
+        }
         setSaving(true);
         try {
-            const uniqueSuffix = Math.random().toString(36).substring(2, 7);
-            const generatedSlug = (formData.title
-                ? formData.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '')
-                : 'event') + '-' + uniqueSuffix;
-
-            const payload = {
-                title: formData.title,
-                description: formData.description,
-                category: formData.category,
+            const basePayload = {
+                title: formData.title.trim(),
+                description: formData.description.trim(),
+                category: formData.category || 'Convention',
                 event_date: formData.event_date,
                 event_time: formData.event_time,
-                location: formData.location,
-                slug: generatedSlug,
+                location: formData.location.trim(),
             };
 
             if (editingId) {
+                // Preserve existing slug when updating so shared links never break
                 const { error } = await supabase
                     .from('events')
-                    .update(payload)
+                    .update(basePayload)
                     .eq('id', editingId);
                 if (error) throw error;
-                alert('Event updated successfully!');
+                toast.success('Event updated successfully!');
             } else {
-                const { error } = await supabase.from('events').insert([payload]);
+                const { error } = await supabase.from('events').insert([
+                    {
+                        ...basePayload,
+                        slug: generateUniqueSlug(basePayload.title, 'event'),
+                    },
+                ]);
                 if (error) throw error;
-                alert('Event created and published to member schedule!');
+                toast.success('Event created and published to member schedule!');
             }
 
             closeModal();
-            fetchEvents();
+            fetchEvents(true);
         } catch (err) {
-            alert('Failed to save event: ' + err.message);
+            toast.error(`Failed to save event: ${err?.message}`);
         } finally {
             setSaving(false);
         }
     };
 
-    const handleDeleteEvent = async (id) => {
-        if (!window.confirm('Delete this event? This will remove it from the member schedule too.')) return;
+    const handleDeleteEvent = async (ev) => {
+        const ok = await confirm({
+            title: 'Delete Event?',
+            message: `Delete "${ev.title}" and remove it from the member schedule?`,
+            confirmText: 'Delete Event',
+            variant: 'danger',
+        });
+        if (!ok) return;
+
         try {
-            const { error } = await supabase.from('events').delete().eq('id', id);
+            await supabase.from('event_rsvps').delete().eq('event_id', ev.id);
+            const { error } = await supabase.from('events').delete().eq('id', ev.id);
             if (error) throw error;
-            setEvents(events.filter((e) => e.id !== id));
+            setEvents((prev) => prev.filter((e) => e.id !== ev.id));
+            setRsvpCounts((prev) => {
+                const next = { ...prev };
+                delete next[ev.id];
+                return next;
+            });
+            toast.success('Event deleted.');
         } catch (err) {
-            alert('Failed to delete event: ' + err.message);
+            toast.error(`Failed to delete event: ${err?.message}`);
         }
     };
 
-    const handleLogout = async () => {
-        await supabase.auth.signOut();
-        navigate('/login');
-    };
+    const today = getLocalDateISO();
 
-    const today = new Date().toISOString().split('T')[0];
+    const filteredEvents = useMemo(() => {
+        const q = searchTerm.trim().toLowerCase();
+        return events.filter((ev) => {
+            const isPast = ev.event_date && ev.event_date < today;
+            if (timeFilter === 'upcoming' && isPast) return false;
+            if (timeFilter === 'past' && !isPast) return false;
+            if (!q) return true;
+            return (
+                ev.title?.toLowerCase().includes(q) ||
+                ev.location?.toLowerCase().includes(q) ||
+                ev.category?.toLowerCase().includes(q)
+            );
+        });
+    }, [events, timeFilter, searchTerm, today]);
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex font-sans selection:bg-emerald-500 selection:text-white">
-            {/* Sidebar */}
-            <aside className="w-64 bg-slate-900 border-r border-slate-800 hidden md:flex flex-col justify-between p-5">
-                <div className="space-y-8">
-                    <Link to="/" className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center text-white font-bold text-lg shadow-lg">
-                            MH
-                        </div>
-                        <div>
-                            <h2 className="text-sm font-bold text-white leading-none">Majlisul Hamiyyeen</h2>
-                            <p className="text-[10px] text-emerald-400 font-medium mt-1">Admin Control Panel</p>
-                        </div>
-                    </Link>
-
-                    <nav className="space-y-1.5">
-                        <Link
-                            to="/admin"
-                            className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors"
-                        >
-                            <LayoutDashboard size={18} />
-                            <span>Dashboard</span>
-                        </Link>
-
-                        <Link
-                            to="/admin/members"
-                            className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors"
-                        >
-                            <Users size={18} />
-                            <span>Manage Members</span>
-                        </Link>
-
-                        <Link
-                            to="/admin/content"
-                            className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors"
-                        >
-                            <FileText size={18} />
-                            <span>News & Articles</span>
-                        </Link>
-
-                        <Link
-                            to="/admin/images"
-                            className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors"
-                        >
-                            <ImageIcon size={18} />
-                            <span>Manage Images</span>
-                        </Link>
-
-                        <Link
-                            to="/admin/events"
-                            className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-medium bg-emerald-600/10 border border-emerald-500/20 text-emerald-400 font-semibold transition-colors"
-                        >
-                            <Calendar size={18} />
-                            <span>Events Schedule</span>
-                        </Link>
-
-                        <Link
-                            to="/admin/polls"
-                            className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors"
-                        >
-                            <Vote size={18} />
-                            <span>Voting & Polls</span>
-                        </Link>
-
-                        <Link
-                            to="/admin/streams"
-                            className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors"
-                        >
-                            <Video size={18} />
-                            <span>Live Streaming</span>
-                        </Link>
-                    </nav>
-                </div>
-
-                <div className="pt-6 border-t border-slate-800 space-y-2">
-                    <Link
-                        to="/"
-                        className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-medium transition-colors"
-                    >
-                        <Globe size={16} />
-                        <span>Visit Website</span>
-                    </Link>
-                    <button
-                        onClick={handleLogout}
-                        className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-slate-800 text-xs font-medium transition-colors"
-                    >
-                        <LogOut size={16} />
-                        <span>Logout</span>
-                    </button>
-                </div>
-            </aside>
-
-            {/* Main Content */}
-            <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-                <header className="bg-slate-900/60 border-b border-slate-800 p-4 sm:px-8 flex items-center justify-between backdrop-blur-md sticky top-0 z-20">
-                    <div className="flex items-center gap-3">
-                        <Link to="/admin" className="md:hidden text-slate-400 hover:text-white">
-                            <ArrowLeft size={18} />
-                        </Link>
-                        <h1 className="text-lg font-bold text-white">Events Schedule</h1>
+        <AdminLayout title="Events & RSVPs">
+            <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+                {/* Header */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
+                    <div>
+                        <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight flex items-center gap-2.5">
+                            <Calendar size={22} className="text-emerald-400 shrink-0" />
+                            <span>Events &amp; Attendance Manager</span>
+                        </h1>
+                        <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                            Schedule reunions, conventions, and meetings and track member RSVPs.
+                        </p>
                     </div>
-                    <button
-                        onClick={openAddModal}
-                        className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-lg shadow-emerald-900/40 transition-all"
-                    >
-                        <Plus size={16} />
-                        <span>Add New Event</span>
-                    </button>
-                </header>
 
-                <main className="p-4 sm:p-8 space-y-6 max-w-7xl w-full mx-auto">
-                    <p className="text-xs text-slate-400">
-                        Events added here appear instantly on every member's <strong className="text-slate-300">Events Schedule</strong> tab. Members can RSVP, and you can review who's coming below.
-                    </p>
+                    <div className="flex items-center gap-2.5">
+                        <button
+                            type="button"
+                            onClick={() => fetchEvents()}
+                            aria-label="Refresh events"
+                            className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white"
+                        >
+                            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={openAddModal}
+                            className="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40"
+                        >
+                            <Plus size={16} />
+                            <span>Create Event</span>
+                        </button>
+                    </div>
+                </div>
 
-                    {loading ? (
-                        <div className="flex justify-center py-20">
-                            <Loader2 size={32} className="animate-spin text-emerald-500" />
+                {fetchError && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs sm:text-sm">
+                        <div className="flex items-center gap-2.5">
+                            <AlertCircle size={18} className="text-rose-400 shrink-0" />
+                            <span>{fetchError}</span>
                         </div>
-                    ) : events.length > 0 ? (
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            {events.map((ev) => {
-                                const isPast = ev.event_date && ev.event_date < today;
-                                const counts = rsvpCounts[ev.id] || { attending: 0, not_attending: 0 };
-                                return (
-                                    <div
-                                        key={ev.id}
-                                        className={`bg-slate-900/80 border rounded-3xl p-6 space-y-3 backdrop-blur-xl flex flex-col justify-between ${isPast ? 'border-slate-800/60 opacity-60' : 'border-slate-800'
-                                            }`}
-                                    >
-                                        <div className="space-y-2">
-                                            <div className="flex items-center justify-between">
-                                                <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                                                    {ev.category || 'Program'}
-                                                </span>
-                                                {isPast && (
-                                                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                                        Past
-                                                    </span>
+                        <button
+                            type="button"
+                            onClick={() => fetchEvents()}
+                            className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold text-xs"
+                        >
+                            Retry
+                        </button>
+                    </div>
+                )}
+
+                {/* Filter & Search */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-1.5">
+                        {[
+                            { key: 'all', label: `All (${events.length})` },
+                            { key: 'upcoming', label: `Upcoming (${events.filter((e) => !e.event_date || e.event_date >= today).length})` },
+                            { key: 'past', label: `Past (${events.filter((e) => e.event_date && e.event_date < today).length})` },
+                        ].map((tab) => (
+                            <button
+                                key={tab.key}
+                                type="button"
+                                onClick={() => setTimeFilter(tab.key)}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors ${
+                                    timeFilter === tab.key
+                                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
+                                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                                }`}
+                            >
+                                {tab.label}
+                            </button>
+                        ))}
+                    </div>
+
+                    <div className="relative w-full sm:w-72">
+                        <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                            type="text"
+                            placeholder="Search events or location..."
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
+                            className="w-full pl-10 pr-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                        />
+                    </div>
+                </div>
+
+                {/* Events Grid */}
+                {loading ? (
+                    <div className="flex items-center justify-center py-20 text-emerald-400">
+                        <Loader2 size={32} className="animate-spin" />
+                    </div>
+                ) : filteredEvents.length === 0 ? (
+                    <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-12 text-center space-y-3">
+                        <Calendar size={32} className="mx-auto text-slate-600" />
+                        <h2 className="text-lg font-bold text-white">No Events Found</h2>
+                        <p className="text-xs sm:text-sm text-slate-400">
+                            {searchTerm ? 'No events match your search.' : 'Create your first alumni event to share with members.'}
+                        </p>
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                        {filteredEvents.map((ev) => {
+                            const isPast = ev.event_date && ev.event_date < today;
+                            const counts = rsvpCounts[ev.id] || { attending: 0, not_attending: 0 };
+
+                            return (
+                                <div
+                                    key={ev.id}
+                                    className="bg-slate-900 border border-slate-800 hover:border-emerald-500/40 rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-lg transition-all"
+                                >
+                                    <div className="space-y-3">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-400 uppercase">
+                                                {ev.category || 'Event'}
+                                            </span>
+                                            <span
+                                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                                                    isPast
+                                                        ? 'bg-slate-800 text-slate-400'
+                                                        : 'bg-sky-500/15 text-sky-400'
+                                                }`}
+                                            >
+                                                {isPast ? 'Past' : 'Upcoming'}
+                                            </span>
+                                        </div>
+
+                                        <div>
+                                            <h3 className="text-base font-bold text-white leading-snug">
+                                                {ev.title}
+                                            </h3>
+                                            {ev.description && (
+                                                <p className="text-xs text-slate-400 mt-1.5 line-clamp-3 leading-relaxed">
+                                                    {ev.description}
+                                                </p>
+                                            )}
+                                        </div>
+
+                                        <div className="space-y-1.5 text-xs text-slate-300 pt-1">
+                                            <div className="flex items-center gap-2">
+                                                <Calendar size={14} className="text-emerald-400 shrink-0" />
+                                                <span>{ev.event_date || 'Date TBA'}</span>
+                                                {ev.event_time && (
+                                                    <>
+                                                        <Clock size={13} className="text-slate-500 ml-1 shrink-0" />
+                                                        <span>{formatTime12h(ev.event_time)}</span>
+                                                    </>
                                                 )}
                                             </div>
-                                            <h3 className="text-base font-bold text-white">{ev.title}</h3>
-                                            <p className="text-xs text-slate-400 line-clamp-3">{ev.description}</p>
+                                            {ev.location && (
+                                                <div className="flex items-center gap-2">
+                                                    <MapPin size={14} className="text-emerald-400 shrink-0" />
+                                                    <span className="truncate">{ev.location}</span>
+                                                </div>
+                                            )}
                                         </div>
+                                    </div>
 
-                                        <div className="border-t border-slate-800/80 pt-3 text-[11px] text-slate-400 space-y-1">
-                                            <div className="flex items-center gap-1.5">
-                                                <Calendar size={13} className="text-emerald-400" />
-                                                {ev.event_date} at {ev.event_time}
-                                            </div>
-                                            <div className="flex items-center gap-1.5">
-                                                <MapPin size={13} className="text-emerald-400" /> {ev.location}
-                                            </div>
-                                        </div>
-
-                                        {/* RSVP Summary */}
-                                        <div className="flex items-center gap-3 text-[11px] border-t border-slate-800/80 pt-3">
-                                            <span className="flex items-center gap-1 text-emerald-400 font-semibold">
-                                                <CheckCircle2 size={12} /> {counts.attending} attending
-                                            </span>
-                                            <span className="flex items-center gap-1 text-rose-400 font-semibold">
-                                                <XCircle size={12} /> {counts.not_attending} can't come
-                                            </span>
-                                        </div>
-
+                                    <div className="pt-3 border-t border-slate-800/80 space-y-3">
                                         <button
+                                            type="button"
                                             onClick={() => openAttendanceModal(ev)}
-                                            className="w-full py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                                            className="w-full py-2 px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 flex items-center justify-between transition-colors"
                                         >
-                                            <Users size={13} /> View Attendance List
+                                            <span className="flex items-center gap-1.5">
+                                                <Users size={14} className="text-emerald-400" />
+                                                View RSVPs
+                                            </span>
+                                            <span className="flex items-center gap-2 text-[11px]">
+                                                <span className="text-emerald-400 font-bold">{counts.attending} Going</span>
+                                                <span className="text-slate-600">·</span>
+                                                <span className="text-rose-400 font-bold">{counts.not_attending} No</span>
+                                            </span>
                                         </button>
 
-                                        <div className="flex items-center gap-2 pt-1">
+                                        <div className="flex items-center gap-2">
                                             <button
+                                                type="button"
                                                 onClick={() => openEditModal(ev)}
-                                                className="flex-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                                                className="flex-1 py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5"
                                             >
-                                                <Edit size={13} /> Edit
+                                                <Pencil size={13} /> Edit
                                             </button>
                                             <button
-                                                onClick={() => handleDeleteEvent(ev.id)}
-                                                className="flex-1 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-400 hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors border border-rose-500/30"
+                                                type="button"
+                                                onClick={() => handleDeleteEvent(ev)}
+                                                aria-label="Delete event"
+                                                className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-400"
                                             >
-                                                <Trash2 size={13} /> Delete
+                                                <Trash2 size={14} />
                                             </button>
                                         </div>
                                     </div>
-                                );
-                            })}
-                        </div>
-                    ) : (
-                        <div className="text-center py-20 space-y-3">
-                            <Calendar size={40} className="text-slate-700 mx-auto" />
-                            <p className="text-sm text-slate-500">No events scheduled yet.</p>
-                            <button
-                                onClick={openAddModal}
-                                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-all"
-                            >
-                                <Plus size={16} /> Create your first event
-                            </button>
-                        </div>
-                    )}
-                </main>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
-            {/* Add / Edit Event Modal */}
+            {/* Create / Edit Event Modal */}
             {showModal && (
-                <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-lg w-full space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
-                        <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-                            <h3 className="text-base font-bold text-white">
-                                {editingId ? 'Edit Event' : 'Add New Event'}
-                            </h3>
-                            <button onClick={closeModal} className="text-slate-400 hover:text-white">
-                                <X size={20} />
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={editingId ? 'Edit event' : 'Create event'}
+                    className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-sm animate-fadeIn"
+                    onClick={() => !saving && closeModal()}
+                >
+                    <div
+                        className="w-full max-w-lg max-h-[90vh] bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-scaleIn"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between shrink-0">
+                            <h2 className="text-lg font-extrabold text-white">
+                                {editingId ? 'Update Event' : 'Create New Event'}
+                            </h2>
+                            <button
+                                type="button"
+                                onClick={closeModal}
+                                aria-label="Close modal"
+                                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800"
+                            >
+                                <X size={18} />
                             </button>
                         </div>
 
-                        <form onSubmit={handleSaveEvent} className="space-y-4 text-xs">
+                        <form onSubmit={handleSaveEvent} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
                             <div>
-                                <label className="block text-slate-300 font-medium mb-1">Event Title *</label>
+                                <label htmlFor="ev-title" className="block text-xs font-bold text-slate-300 mb-1.5">
+                                    Event Title *
+                                </label>
                                 <input
+                                    id="ev-title"
                                     type="text"
                                     required
                                     value={formData.title}
                                     onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                                    placeholder="e.g. Annual Alumni Convention 2026"
-                                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                                    placeholder="e.g., Annual Alumni Convention 2026"
+                                    className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500"
                                 />
                             </div>
 
                             <div>
-                                <label className="block text-slate-300 font-medium mb-1">Description *</label>
-                                <textarea
-                                    rows="3"
-                                    required
-                                    value={formData.description}
-                                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                                    placeholder="Brief details members will see on their schedule..."
-                                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-white focus:outline-none focus:border-emerald-500"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-slate-300 font-medium mb-1">Category *</label>
+                                <label htmlFor="ev-category" className="block text-xs font-bold text-slate-300 mb-1.5">
+                                    Category
+                                </label>
                                 <select
+                                    id="ev-category"
                                     value={formData.category}
                                     onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+                                    className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500"
                                 >
                                     {CATEGORY_OPTIONS.map((c) => (
                                         <option key={c} value={c}>
@@ -449,55 +500,80 @@ export default function AdminEvents() {
                                 </select>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-4">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-slate-300 font-medium mb-1">Date *</label>
+                                    <label htmlFor="ev-date" className="block text-xs font-bold text-slate-300 mb-1.5">
+                                        Event Date *
+                                    </label>
                                     <input
+                                        id="ev-date"
                                         type="date"
                                         required
                                         value={formData.event_date}
                                         onChange={(e) => setFormData({ ...formData, event_date: e.target.value })}
-                                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                                        className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500"
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-slate-300 font-medium mb-1">Time *</label>
+                                    <label htmlFor="ev-time" className="block text-xs font-bold text-slate-300 mb-1.5">
+                                        Event Time
+                                    </label>
                                     <input
+                                        id="ev-time"
                                         type="time"
-                                        required
                                         value={formData.event_time}
                                         onChange={(e) => setFormData({ ...formData, event_time: e.target.value })}
-                                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                                        className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500"
                                     />
                                 </div>
                             </div>
 
                             <div>
-                                <label className="block text-slate-300 font-medium mb-1">Location *</label>
+                                <label htmlFor="ev-location" className="block text-xs font-bold text-slate-300 mb-1.5">
+                                    Location / Venue *
+                                </label>
                                 <input
+                                    id="ev-location"
                                     type="text"
                                     required
                                     value={formData.location}
                                     onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-                                    placeholder="e.g. Al Hamiya Arabic College Main Hall"
-                                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                                    placeholder="e.g., Al Hamiya College Main Hall, Kalmunai"
+                                    className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500"
                                 />
                             </div>
 
-                            <button
-                                type="submit"
-                                disabled={saving}
-                                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-all shadow-lg flex items-center justify-center gap-2 disabled:opacity-50"
-                            >
-                                {saving ? (
-                                    <>
-                                        <Loader2 size={16} className="animate-spin" />
-                                        <span>Saving...</span>
-                                    </>
-                                ) : (
-                                    <span>{editingId ? 'Update Event' : 'Publish Event'}</span>
-                                )}
-                            </button>
+                            <div>
+                                <label htmlFor="ev-desc" className="block text-xs font-bold text-slate-300 mb-1.5">
+                                    Event Description
+                                </label>
+                                <textarea
+                                    id="ev-desc"
+                                    rows={3}
+                                    value={formData.description}
+                                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                                    placeholder="Agenda, dress code, or special notes..."
+                                    className="w-full px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500"
+                                />
+                            </div>
+
+                            <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-800">
+                                <button
+                                    type="button"
+                                    onClick={closeModal}
+                                    className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={saving}
+                                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-bold text-white flex items-center gap-2"
+                                >
+                                    {saving ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                                    <span>{editingId ? 'Save Changes' : 'Publish Event'}</span>
+                                </button>
+                            </div>
                         </form>
                     </div>
                 </div>
@@ -505,72 +581,105 @@ export default function AdminEvents() {
 
             {/* Attendance List Modal */}
             {attendanceModal && (
-                <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-2xl w-full space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
-                        <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-                            <div>
-                                <h3 className="text-base font-bold text-white">{attendanceModal.event.title}</h3>
-                                <p className="text-[11px] text-slate-400 mt-0.5">Member RSVP responses</p>
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Event attendance list"
+                    className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-sm animate-fadeIn"
+                    onClick={() => setAttendanceModal(null)}
+                >
+                    <div
+                        className="w-full max-w-xl max-h-[88vh] bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-scaleIn"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                            <div className="min-w-0">
+                                <h2 className="text-base sm:text-lg font-extrabold text-white truncate">
+                                    RSVP Attendance
+                                </h2>
+                                <p className="text-xs text-slate-400 truncate">{attendanceModal.event.title}</p>
                             </div>
-                            <button onClick={() => setAttendanceModal(null)} className="text-slate-400 hover:text-white">
-                                <X size={20} />
+                            <button
+                                type="button"
+                                onClick={() => setAttendanceModal(null)}
+                                aria-label="Close"
+                                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800"
+                            >
+                                <X size={18} />
                             </button>
                         </div>
 
-                        {attendanceModal.loading ? (
-                            <div className="flex justify-center py-16">
-                                <Loader2 size={28} className="animate-spin text-emerald-500" />
-                            </div>
-                        ) : (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                                {/* Attending column */}
-                                <div className="space-y-3">
-                                    <h4 className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5 uppercase tracking-wider">
-                                        <CheckCircle2 size={14} /> Attending ({attendanceModal.attending.length})
-                                    </h4>
-                                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                                        {attendanceModal.attending.length > 0 ? (
-                                            attendanceModal.attending.map((r, i) => (
-                                                <div key={i} className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs">
-                                                    <p className="font-semibold text-white">{r.users?.full_name || 'Unknown Member'}</p>
-                                                    <p className="text-slate-400 text-[10px]">{r.users?.email}</p>
-                                                    <p className="text-slate-500 text-[10px]">
-                                                        Batch {r.users?.batch_year} {r.users?.occupation ? `• ${r.users.occupation}` : ''}
-                                                    </p>
-                                                </div>
-                                            ))
+                        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                            {attendanceModal.loading ? (
+                                <div className="py-12 flex justify-center text-emerald-400">
+                                    <Loader2 size={28} className="animate-spin" />
+                                </div>
+                            ) : (
+                                <>
+                                    <div>
+                                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5 mb-2.5">
+                                            <CheckCircle2 size={14} /> Attending ({attendanceModal.attending.length})
+                                        </h3>
+                                        {attendanceModal.attending.length === 0 ? (
+                                            <p className="text-xs text-slate-500">No members confirmed yet.</p>
                                         ) : (
-                                            <p className="text-slate-500 text-xs">No confirmations yet.</p>
+                                            <div className="space-y-2">
+                                                {attendanceModal.attending.map((r, i) => (
+                                                    <div
+                                                        key={i}
+                                                        className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                                                    >
+                                                        <div className="min-w-0">
+                                                            <p className="text-xs font-bold text-white truncate">
+                                                                {r.users?.full_name || 'Member'}
+                                                            </p>
+                                                            <p className="text-[11px] text-slate-400 truncate">
+                                                                {r.users?.email}
+                                                            </p>
+                                                        </div>
+                                                        {r.users?.batch_year && (
+                                                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[10px] font-bold shrink-0">
+                                                                Batch {r.users.batch_year}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                ))}
+                                            </div>
                                         )}
                                     </div>
-                                </div>
 
-                                {/* Not attending column */}
-                                <div className="space-y-3">
-                                    <h4 className="text-xs font-semibold text-rose-400 flex items-center gap-1.5 uppercase tracking-wider">
-                                        <XCircle size={14} /> Not Attending ({attendanceModal.notAttending.length})
-                                    </h4>
-                                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                                        {attendanceModal.notAttending.length > 0 ? (
-                                            attendanceModal.notAttending.map((r, i) => (
-                                                <div key={i} className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs">
-                                                    <p className="font-semibold text-white">{r.users?.full_name || 'Unknown Member'}</p>
-                                                    <p className="text-slate-400 text-[10px]">{r.users?.email}</p>
-                                                    <p className="text-slate-500 text-[10px]">
-                                                        Batch {r.users?.batch_year} {r.users?.occupation ? `• ${r.users.occupation}` : ''}
-                                                    </p>
-                                                </div>
-                                            ))
+                                    <div>
+                                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-rose-400 flex items-center gap-1.5 mb-2.5">
+                                            <XCircle size={14} /> Not Attending ({attendanceModal.notAttending.length})
+                                        </h3>
+                                        {attendanceModal.notAttending.length === 0 ? (
+                                            <p className="text-xs text-slate-500">None declined.</p>
                                         ) : (
-                                            <p className="text-slate-500 text-xs">No declines yet.</p>
+                                            <div className="space-y-2">
+                                                {attendanceModal.notAttending.map((r, i) => (
+                                                    <div
+                                                        key={i}
+                                                        className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                                                    >
+                                                        <div className="min-w-0">
+                                                            <p className="text-xs font-bold text-white truncate">
+                                                                {r.users?.full_name || 'Member'}
+                                                            </p>
+                                                            <p className="text-[11px] text-slate-400 truncate">
+                                                                {r.users?.email}
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
                                         )}
                                     </div>
-                                </div>
-                            </div>
-                        )}
+                                </>
+                            )}
+                        </div>
                     </div>
                 </div>
             )}
-        </div>
+        </AdminLayout>
     );
 }

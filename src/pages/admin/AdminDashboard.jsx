@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import {
     Users,
     Clock,
@@ -7,39 +7,27 @@ import {
     Check,
     X,
     Search,
-    LogOut,
-    LayoutDashboard,
-    Bell,
     Image as ImageIcon,
     Plus,
-    ArrowRight,
     Upload,
-    Globe,
     Quote,
     Camera,
     Loader2,
-    ShieldCheck,
-    Vote,
-    Video,
-    Settings,
     Calendar,
-    Menu,
     Megaphone,
     Newspaper,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
+import AdminLayout from '../../components/layout/AdminLayout';
+import { useToast } from '../../components/ui/ToastProvider';
+import { uploadImageSmart, generateUniqueSlug } from '../../utils/imageUtils';
 
 export default function AdminDashboard() {
-    const navigate = useNavigate();
-    const [activeTab, setActiveTab] = useState('dashboard');
-    const [loading, setLoading] = useState(true);
+    const { toast } = useToast();
+    const [_loading, setLoading] = useState(true);
     const [uploading, setUploading] = useState(false);
+    const [busyId, setBusyId] = useState(null);
     const [adminUser, setAdminUser] = useState(null);
-
-    // Mobile Sidebar State
-    const [sidebarOpen, setSidebarOpen] = useState(false);
-    const touchStartX = useRef(null);
-    const touchTracking = useRef(false);
 
     // Dynamic Database States
     const [pendingUsers, setPendingUsers] = useState([]);
@@ -120,21 +108,6 @@ export default function AdminDashboard() {
         fetchAdminAndData();
     }, []);
 
-    // Close mobile sidebar automatically when switching to desktop width
-    useEffect(() => {
-        const handleResize = () => {
-            if (window.innerWidth >= 768) setSidebarOpen(false);
-        };
-        window.addEventListener('resize', handleResize);
-        return () => window.removeEventListener('resize', handleResize);
-    }, []);
-
-    // Lock body scroll while mobile sidebar is open
-    useEffect(() => {
-        document.body.style.overflow = sidebarOpen ? 'hidden' : '';
-        return () => { document.body.style.overflow = ''; };
-    }, [sidebarOpen]);
-
     const fetchAdminAndData = async () => {
         setLoading(true);
         try {
@@ -168,7 +141,8 @@ export default function AdminDashboard() {
                 .select('*', { count: 'exact', head: true });
             const { count: postCount } = await supabase
                 .from('blog_posts')
-                .select('*', { count: 'exact', head: true });
+                .select('*', { count: 'exact', head: true })
+                .eq('status', 'published');
             const { count: galleryCount } = await supabase
                 .from('gallery')
                 .select('*', { count: 'exact', head: true });
@@ -251,35 +225,49 @@ export default function AdminDashboard() {
         e.preventDefault();
         setUploading(true);
         try {
-            let finalImageUrl = galleryData.image_url;
+            let finalImageUrl = galleryData.image_url?.trim();
 
             if (uploadMode === 'file') {
                 if (!selectedFile) {
-                    alert('Please select an image file from your device.');
+                    toast.error('Please select an image file from your device.');
                     setUploading(false);
                     return;
                 }
-                finalImageUrl = await convertFileToBase64(selectedFile);
+                const uploaded = await uploadImageSmart(selectedFile, {
+                    bucket: 'gallery-images',
+                    folder: 'albums',
+                    maxDimension: 1400,
+                    quality: 0.82,
+                });
+                finalImageUrl = uploaded.url;
             }
 
             if (!finalImageUrl) {
-                alert('Image source is missing!');
+                toast.error('Image source is missing!');
                 setUploading(false);
                 return;
             }
 
+            const parsedYear = parseInt(galleryData.year_tag, 10);
+            const safeYear =
+                !Number.isNaN(parsedYear) && parsedYear >= 1950 && parsedYear <= 2100
+                    ? parsedYear
+                    : new Date().getFullYear();
+
             const { error } = await supabase.from('gallery').insert([
                 {
-                    title: galleryData.title,
+                    title: galleryData.title.trim(),
                     image_url: finalImageUrl,
                     category: galleryData.category,
-                    year_tag: parseInt(galleryData.year_tag, 10),
+                    year_tag: safeYear,
+                    batch_id: crypto.randomUUID(),
+                    batch_title: galleryData.title.trim(),
                 },
             ]);
 
             if (error) throw error;
 
-            alert('Image successfully uploaded to Gallery!');
+            toast.success('Image successfully uploaded to Gallery!');
             setShowGalleryModal(false);
             setSelectedFile(null);
             setGalleryPreview(null);
@@ -291,7 +279,7 @@ export default function AdminDashboard() {
             });
             fetchAdminAndData();
         } catch (err) {
-            alert('Error uploading gallery image: ' + err.message);
+            toast.error('Error uploading gallery image: ' + err.message);
         } finally {
             setUploading(false);
         }
@@ -302,32 +290,36 @@ export default function AdminDashboard() {
         e.preventDefault();
         setUploading(true);
         try {
-            let finalImageUrl = blogData.featured_image_url;
+            let finalImageUrl = blogData.featured_image_url?.trim();
 
             if (blogUploadMode === 'file' && blogFile) {
-                finalImageUrl = await convertFileToBase64(blogFile);
+                const uploaded = await uploadImageSmart(blogFile, {
+                    bucket: 'blog-images',
+                    folder: 'articles',
+                    maxDimension: 1400,
+                    quality: 0.84,
+                });
+                finalImageUrl = uploaded.url;
             }
 
-            const generatedSlug = blogData.title
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, '-')
-                .replace(/(^-|-$)+/g, '');
+            const generatedSlug = generateUniqueSlug(blogData.title, 'news');
 
             const { error } = await supabase.from('blog_posts').insert([
                 {
-                    title: blogData.title,
+                    title: blogData.title.trim(),
                     slug: generatedSlug,
-                    content: blogData.content,
+                    content: blogData.content.trim(),
                     featured_image_url: finalImageUrl || null,
-                    author_name: 'By Admin',
+                    images: finalImageUrl ? [finalImageUrl] : [],
+                    author_name: 'Admin',
                     status: blogData.status,
-                    published_at: new Date(),
+                    published_at: blogData.status === 'published' ? new Date().toISOString() : null,
                 },
             ]);
 
             if (error) throw error;
 
-            alert('News article published successfully!');
+            toast.success('News article published successfully!');
             setShowBlogModal(false);
             setBlogFile(null);
             setBlogImagePreview(null);
@@ -340,7 +332,7 @@ export default function AdminDashboard() {
             });
             fetchAdminAndData();
         } catch (err) {
-            alert('Error publishing article: ' + err.message);
+            toast.error('Error publishing article: ' + err.message);
         } finally {
             setUploading(false);
         }
@@ -354,8 +346,13 @@ export default function AdminDashboard() {
             let activeLeaderData = { ...executiveData[selectedLeaderRole] };
 
             if (leaderFile) {
-                const base64Img = await convertFileToBase64(leaderFile);
-                activeLeaderData.image_url = base64Img;
+                const uploaded = await uploadImageSmart(leaderFile, {
+                    bucket: 'blog-images',
+                    folder: 'leaders',
+                    maxDimension: 800,
+                    quality: 0.85,
+                });
+                activeLeaderData.image_url = uploaded.url;
             }
 
             const dbKey = `${selectedLeaderRole}_address`;
@@ -364,20 +361,19 @@ export default function AdminDashboard() {
                 .from('site_settings')
                 .upsert({ key: dbKey, value: activeLeaderData }, { onConflict: 'key' });
 
-            if (error) console.log('Notice: DB site_settings optionally updated:', error.message);
+            if (error) throw error;
 
-            setExecutiveData(prev => ({
+            setExecutiveData((prev) => ({
                 ...prev,
-                [selectedLeaderRole]: activeLeaderData
+                [selectedLeaderRole]: activeLeaderData,
             }));
 
-            alert(`${selectedLeaderRole.toUpperCase()}'s Address updated successfully!`);
+            toast.success(`${selectedLeaderRole.toUpperCase()}'s Address updated successfully!`);
             setShowPresidentModal(false);
             setLeaderFile(null);
             setLeaderImagePreview(null);
         } catch (err) {
-            alert('Updated locally: ' + err.message);
-            setShowPresidentModal(false);
+            toast.error('Failed to save executive address: ' + err.message);
         } finally {
             setUploading(false);
         }
@@ -390,19 +386,19 @@ export default function AdminDashboard() {
         try {
             const { error } = await supabase.from('notifications').insert([
                 {
-                    title: notifyData.title,
-                    message: notifyData.message,
+                    title: notifyData.title.trim(),
+                    message: notifyData.message.trim(),
                     target_role: 'all',
                 },
             ]);
 
             if (error) throw error;
 
-            alert('Notification broadcasted to all members successfully!');
+            toast.success('Notification broadcasted to all members successfully!');
             setShowNotifyModal(false);
             setNotifyData({ title: '', message: '' });
         } catch (err) {
-            alert('Error broadcasting notification: ' + err.message);
+            toast.error('Error broadcasting notification: ' + err.message);
         } finally {
             setUploading(false);
         }
@@ -410,24 +406,30 @@ export default function AdminDashboard() {
 
     // Action: Approve & Publish a Member-Submitted Article
     const handleApproveArticle = async (id) => {
+        if (busyId === id) return;
+        setBusyId(id);
         try {
             const { error } = await supabase
                 .from('blog_posts')
-                .update({ status: 'published', published_at: new Date() })
+                .update({ status: 'published', published_at: new Date().toISOString() })
                 .eq('id', id);
 
             if (error) throw error;
 
-            setPendingArticles(pendingArticles.filter((a) => a.id !== id));
+            setPendingArticles((prev) => prev.filter((a) => a.id !== id));
             setStats((prev) => ({ ...prev, totalPosts: prev.totalPosts + 1 }));
-            alert('Article approved and published successfully!');
+            toast.success('Article approved and published successfully!');
         } catch (err) {
-            alert('Failed to approve article: ' + err.message);
+            toast.error('Failed to approve article: ' + err.message);
+        } finally {
+            setBusyId(null);
         }
     };
 
     // Action: Reject a Member-Submitted Article
     const handleRejectArticle = async (id) => {
+        if (busyId === id) return;
+        setBusyId(id);
         try {
             const { error } = await supabase
                 .from('blog_posts')
@@ -436,33 +438,41 @@ export default function AdminDashboard() {
 
             if (error) throw error;
 
-            setPendingArticles(pendingArticles.filter((a) => a.id !== id));
-            alert('Article submission rejected.');
+            setPendingArticles((prev) => prev.filter((a) => a.id !== id));
+            toast.info('Article submission rejected.');
         } catch (err) {
-            alert('Failed to reject article: ' + err.message);
+            toast.error('Failed to reject article: ' + err.message);
+        } finally {
+            setBusyId(null);
         }
     };
 
     // Action: Approve User
     const handleApprove = async (id) => {
+        if (busyId === id) return;
+        setBusyId(id);
         try {
             const { error } = await supabase
                 .from('users')
-                .update({ approval_status: 'approved', approved_at: new Date() })
+                .update({ approval_status: 'approved', approved_at: new Date().toISOString() })
                 .eq('id', id);
 
             if (error) throw error;
 
-            setPendingUsers(pendingUsers.filter((u) => u.id !== id));
-            setStats((prev) => ({ ...prev, pendingCount: prev.pendingCount - 1 }));
-            alert('User account approved successfully!');
+            setPendingUsers((prev) => prev.filter((u) => u.id !== id));
+            setStats((prev) => ({ ...prev, pendingCount: Math.max(0, prev.pendingCount - 1) }));
+            toast.success('User account approved successfully!');
         } catch (err) {
-            alert('Failed to approve user: ' + err.message);
+            toast.error('Failed to approve user: ' + err.message);
+        } finally {
+            setBusyId(null);
         }
     };
 
     // Action: Reject User
     const handleReject = async (id) => {
+        if (busyId === id) return;
+        setBusyId(id);
         try {
             const { error } = await supabase
                 .from('users')
@@ -471,20 +481,17 @@ export default function AdminDashboard() {
 
             if (error) throw error;
 
-            setPendingUsers(pendingUsers.filter((u) => u.id !== id));
-            setStats((prev) => ({ ...prev, pendingCount: prev.pendingCount - 1 }));
-            alert('User registration rejected.');
+            setPendingUsers((prev) => prev.filter((u) => u.id !== id));
+            setStats((prev) => ({ ...prev, pendingCount: Math.max(0, prev.pendingCount - 1) }));
+            toast.info('User registration rejected.');
         } catch (err) {
-            alert('Failed to reject user: ' + err.message);
+            toast.error('Failed to reject user: ' + err.message);
+        } finally {
+            setBusyId(null);
         }
     };
 
     // Logout Action
-    const handleLogout = async () => {
-        await supabase.auth.signOut();
-        navigate('/login');
-    };
-
     // Filter Users
     const filteredUsers = pendingUsers.filter(
         (u) =>
@@ -495,233 +502,10 @@ export default function AdminDashboard() {
 
     const activeLeaderObj = executiveData[selectedLeaderRole];
 
-    // Close the mobile sidebar (used by nav links / overlay)
-    const closeSidebar = () => setSidebarOpen(false);
-
-    // --- Swipe Gesture Handlers (mobile only) ---
-    const handleTouchStart = (e) => {
-        if (window.innerWidth >= 768) return;
-        const x = e.touches[0].clientX;
-        // Only start tracking a swipe if it begins near the left edge (to open)
-        // or anywhere on screen while the sidebar is already open (to close)
-        if (x < 40 || sidebarOpen) {
-            touchStartX.current = x;
-            touchTracking.current = true;
-        }
-    };
-
-    const handleTouchMove = (e) => {
-        if (!touchTracking.current || touchStartX.current === null) return;
-        const currentX = e.touches[0].clientX;
-        const diff = currentX - touchStartX.current;
-
-        if (!sidebarOpen && diff > 60) {
-            setSidebarOpen(true);
-            touchTracking.current = false;
-        } else if (sidebarOpen && diff < -60) {
-            setSidebarOpen(false);
-            touchTracking.current = false;
-        }
-    };
-
-    const handleTouchEnd = () => {
-        touchTracking.current = false;
-        touchStartX.current = null;
-    };
-
     return (
-        <div
-            className="min-h-screen bg-slate-950 text-slate-100 flex font-sans selection:bg-emerald-500 selection:text-white relative"
-            onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
-            onTouchEnd={handleTouchEnd}
-        >
-            {/* Mobile Overlay Backdrop */}
-            {sidebarOpen && (
-                <div
-                    className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-40 md:hidden animate-in fade-in duration-200"
-                    onClick={closeSidebar}
-                />
-            )}
-
-            {/* Sidebar — fixed/slide-in on mobile, static on desktop */}
-            <aside
-                className={`fixed md:static inset-y-0 left-0 z-50 w-72 sm:w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between p-5 transform transition-transform duration-300 ease-in-out md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-                    }`}
-            >
-                <div className="space-y-8">
-                    <div className="flex items-center justify-between">
-                        <Link to="/" className="flex items-center gap-3" onClick={closeSidebar}>
-                            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center text-white font-bold text-lg shadow-lg shrink-0">
-                                MH
-                            </div>
-                            <div>
-                                <h2 className="text-sm font-bold text-white leading-none">
-                                    Majlisul Hamiyyeen
-                                </h2>
-                                <p className="text-[10px] text-emerald-400 font-medium mt-1">
-                                    Admin Control Panel
-                                </p>
-                            </div>
-                        </Link>
-
-                        {/* Close button, mobile only */}
-                        <button
-                            onClick={closeSidebar}
-                            className="md:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-                            aria-label="Close menu"
-                        >
-                            <X size={20} />
-                        </button>
-                    </div>
-
-                    <nav className="space-y-1.5">
-                        <button
-                            onClick={() => { setActiveTab('dashboard'); closeSidebar(); }}
-                            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-medium transition-colors ${activeTab === 'dashboard'
-                                ? 'bg-emerald-600/10 border border-emerald-500/20 text-emerald-400 font-semibold'
-                                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-                                }`}
-                        >
-                            <LayoutDashboard size={18} />
-                            <span>Dashboard</span>
-                        </button>
-
-                        <Link
-                            to="/admin/members"
-                            onClick={closeSidebar}
-                            className="w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors group"
-                        >
-                            <div className="flex items-center gap-3">
-                                <Users size={18} />
-                                <span>Manage Members</span>
-                            </div>
-                            <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-                        </Link>
-
-                        <Link
-                            to="/admin/content"
-                            onClick={closeSidebar}
-                            className="w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors group"
-                        >
-                            <div className="flex items-center gap-3">
-                                <FileText size={18} />
-                                <span>News & Articles</span>
-                            </div>
-                            <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-                        </Link>
-
-                        <Link
-                            to="/admin/images"
-                            onClick={closeSidebar}
-                            className="w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors group"
-                        >
-                            <div className="flex items-center gap-3">
-                                <ImageIcon size={18} />
-                                <span>Manage Images</span>
-                            </div>
-                            <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-                        </Link>
-
-                        {/* Events Schedule Link */}
-                        <Link
-                            to="/admin/events"
-                            onClick={closeSidebar}
-                            className="w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors group"
-                        >
-                            <div className="flex items-center gap-3">
-                                <Calendar size={18} />
-                                <span>Events Schedule</span>
-                            </div>
-                            <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-                        </Link>
-
-                        <Link
-                            to="/admin/polls"
-                            onClick={closeSidebar}
-                            className="w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors group"
-                        >
-                            <div className="flex items-center gap-3">
-                                <Vote size={18} />
-                                <span>Voting & Polls</span>
-                            </div>
-                            <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-                        </Link>
-
-                        <Link
-                            to="/admin/streams"
-                            onClick={closeSidebar}
-                            className="w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/60 transition-colors group"
-                        >
-                            <div className="flex items-center gap-3">
-                                <Video size={18} />
-                                <span>Live Streaming</span>
-                            </div>
-                            <ArrowRight size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" />
-                        </Link>
-                    </nav>
-                </div>
-
-                <div className="pt-6 border-t border-slate-800 space-y-2">
-                    <Link
-                        to="/"
-                        onClick={closeSidebar}
-                        className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-medium transition-colors"
-                    >
-                        <Globe size={16} />
-                        <span>Visit Website</span>
-                    </Link>
-
-                    <button
-                        onClick={handleLogout}
-                        className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-slate-800 text-xs font-medium transition-colors"
-                    >
-                        <LogOut size={16} />
-                        <span>Logout</span>
-                    </button>
-                </div>
-            </aside>
-
-            {/* Main Content Area */}
-            <div className="flex-1 flex flex-col min-w-0 w-full overflow-y-auto">
-                <header className="bg-slate-900/60 border-b border-slate-800 p-4 sm:px-8 flex items-center justify-between backdrop-blur-md sticky top-0 z-20">
-                    <div className="flex items-center gap-3">
-                        {/* Hamburger — mobile only */}
-                        <button
-                            onClick={() => setSidebarOpen(true)}
-                            className="md:hidden p-2 -ml-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-                            aria-label="Open menu"
-                        >
-                            <Menu size={20} />
-                        </button>
-                        <h1 className="text-base sm:text-lg font-bold text-white capitalize">{activeTab}</h1>
-                    </div>
-
-                    <div className="flex items-center gap-2 sm:gap-4">
-                        <div className="relative">
-                            <button className="p-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 hover:text-white transition-colors relative">
-                                <Bell size={18} />
-                                {stats.pendingCount > 0 && (
-                                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 absolute top-1.5 right-1.5 animate-ping" />
-                                )}
-                            </button>
-                        </div>
-
-                        <div className="flex items-center gap-3 border-l border-slate-800 pl-2 sm:pl-4">
-                            <div className="w-9 h-9 rounded-full bg-emerald-600/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center font-bold text-sm uppercase shrink-0">
-                                {adminUser?.email?.charAt(0) || 'A'}
-                            </div>
-                            <div className="hidden sm:block text-left">
-                                <p className="text-xs font-semibold text-white">Administrator</p>
-                                <p className="text-[10px] text-emerald-400 font-mono">
-                                    {adminUser?.email || 'admin@majlisulhamiyyeen.com'}
-                                </p>
-                            </div>
-                        </div>
-                    </div>
-                </header>
-
-                <main className="p-4 sm:p-6 lg:p-8 space-y-6 sm:space-y-8 max-w-7xl w-full mx-auto">
+        <AdminLayout title="Dashboard Overview">
+            <div className="flex flex-col min-w-0 w-full">
+                <div className="p-4 sm:p-6 lg:p-8 space-y-6 sm:space-y-8 max-w-7xl w-full mx-auto">
                     {/* Stats Grid */}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
                         <Link
@@ -1021,7 +805,7 @@ export default function AdminDashboard() {
                                                     {article.title}
                                                 </h3>
                                                 <p className="text-[11px] text-slate-400 mt-0.5">
-                                                    By {article.author_name || 'Member'}
+                                                    By {(article.author_name || 'Member').replace(/^By\s+/i, '')}
                                                 </p>
                                                 <p className="text-[11px] text-slate-500 mt-1 line-clamp-2 break-words">
                                                     {article.content}
@@ -1054,7 +838,7 @@ export default function AdminDashboard() {
                             </p>
                         )}
                     </div>
-                </main>
+                </div>
             </div>
 
             {/* 1. Gallery Upload Modal */}
@@ -1531,6 +1315,6 @@ export default function AdminDashboard() {
                     </div>
                 </div>
             )}
-        </div>
+        </AdminLayout>
     );
 }

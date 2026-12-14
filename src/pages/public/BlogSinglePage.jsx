@@ -17,18 +17,19 @@ import {
     Images,
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
+import { useToast } from '../../components/ui/ToastProvider';
 
-const SITE_NAME = 'Old Boys Association'; // adjust to your actual site name
+const SITE_NAME = 'Majlisul Hamiyyeen';
 
 export default function BlogSinglePage() {
     const { id } = useParams();
+    const { toast } = useToast();
     const [post, setPost] = useState(null);
     const [loading, setLoading] = useState(true);
-    const [notFound, setNotFound] = useState(false);
 
     const [activeImageIndex, setActiveImageIndex] = useState(0);
     const [lightboxOpen, setLightboxOpen] = useState(false);
-    const [touchStartX, setTouchStartX] = useState(0);
+    const [touchStartX, setTouchStartX] = useState(null);
 
     useEffect(() => {
         fetchPostDetails();
@@ -38,31 +39,37 @@ export default function BlogSinglePage() {
 
     const fetchPostDetails = async () => {
         setLoading(true);
-        setNotFound(false);
         try {
             const { data, error } = await supabase
                 .from('blog_posts')
                 .select('*')
                 .eq('id', id)
-                .single();
+                .eq('status', 'published')
+                .maybeSingle();
 
             if (error) throw error;
-            setPost(data);
+            setPost(data || null);
             setActiveImageIndex(0);
         } catch (err) {
             console.error('Error fetching post details:', err.message);
-            setNotFound(true);
+            setPost(null);
         } finally {
             setLoading(false);
         }
     };
 
-    const handleShare = () => {
-        if (navigator.share) {
-            navigator.share({ title: post?.title, url: window.location.href });
-        } else {
-            navigator.clipboard.writeText(window.location.href);
-            alert('Article link copied to clipboard!');
+    const handleShare = async () => {
+        try {
+            if (navigator.share) {
+                await navigator.share({ title: post?.title, url: window.location.href });
+            } else if (navigator.clipboard) {
+                await navigator.clipboard.writeText(window.location.href);
+                toast.success('Article link copied to clipboard!');
+            }
+        } catch (err) {
+            if (err?.name !== 'AbortError') {
+                toast.error('Could not share link.');
+            }
         }
     };
 
@@ -110,12 +117,12 @@ export default function BlogSinglePage() {
 
     const handleTouchStart = (e) => setTouchStartX(e.touches[0].clientX);
     const handleTouchEnd = (e) => {
-        if (touchStartX === 0) return;
+        if (touchStartX === null) return;
         const touchEndX = e.changedTouches[0].clientX;
         const diffX = touchStartX - touchEndX;
         if (diffX > 50) nextImage();
         else if (diffX < -50) prevImage();
-        setTouchStartX(0);
+        setTouchStartX(null);
     };
 
     return (
@@ -234,7 +241,7 @@ export default function BlogSinglePage() {
 
                         {/* Article Content */}
                         <div className="bg-slate-900/40 border border-slate-800/80 rounded-3xl p-5 sm:p-8 backdrop-blur-md shadow-xl">
-                            <div className="text-slate-300 text-sm sm:text-base leading-relaxed whitespace-pre-line font-normal">
+                            <div className="text-slate-300 text-sm sm:text-base leading-relaxed whitespace-pre-line break-words font-normal">
                                 {post.content}
                             </div>
                         </div>
@@ -339,7 +346,7 @@ export default function BlogSinglePage() {
                     </div>
 
                     {images.length > 1 && (
-                        <div className="flex gap-2 overflow-x-auto justify-center pb-1 max-w-full">
+                        <div className="flex gap-2 overflow-x-auto justify-start sm:justify-center pb-1 max-w-full scrollbar-none">
                             {images.map((img, index) => (
                                 <button
                                     key={index}

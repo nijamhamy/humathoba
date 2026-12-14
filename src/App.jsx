@@ -1,6 +1,9 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom';
 
+// Route Protection
+import ProtectedRoute from './components/common/ProtectedRoute';
+
 // Public Pages
 import HomePage from './pages/public/HomePage';
 import AboutPage from './pages/public/AboutPage';
@@ -9,11 +12,13 @@ import GalleryPage from './pages/public/GalleryPage';
 import BlogPage from './pages/public/BlogPage';
 import BlogSinglePage from './pages/public/BlogSinglePage';
 import ContactPage from './pages/public/ContactPage';
+import AdmissionPage from './pages/public/AdmissionPage';
 
 // Auth Pages
 import LoginPage from './pages/auth/LoginPage';
 import RegisterPage from './pages/auth/RegisterPage';
 import ForgotPassword from './pages/auth/ForgotPassword';
+import ResetPassword from './pages/auth/ResetPassword';
 
 // Member Portal Pages
 import MemberDashboard from './pages/member/MemberDashboard';
@@ -25,9 +30,11 @@ import ManageContent from './pages/admin/ManageContent';
 import AdminPolls from './pages/admin/AdminPolls';
 import AdminStreams from './pages/admin/AdminStreams';
 import ManageImages from './pages/admin/images/ManageImages';
-import AdminEvents from './pages/admin/Adminevents'; // <-- சிறிய எழுத்துக்களுடன் சரிசெய்யப்பட்ட இம்போர்ட்
+import AdminEvents from './pages/admin/Adminevents';
+import AdminLeaders from './pages/admin/AdminLeaders';
+import AdminNotifications from './pages/admin/AdminNotifications';
+import AdminAdmission from './pages/admin/AdminAdmission';
 
-// ScrollToTop Helper Component for 100% Professional UX
 function ScrollToTop() {
   const { pathname } = useLocation();
 
@@ -35,7 +42,7 @@ function ScrollToTop() {
     window.scrollTo({
       top: 0,
       left: 0,
-      behavior: 'instant' // Instant jump to top for fast, snappy professional routing
+      behavior: 'instant',
     });
   }, [pathname]);
 
@@ -55,25 +62,114 @@ function App() {
           <Route path="/gallery" element={<GalleryPage />} />
           <Route path="/blog" element={<BlogPage />} />
           <Route path="/blog/:id" element={<BlogSinglePage />} />
+          <Route path="/admission" element={<AdmissionPage />} />
           <Route path="/contact" element={<ContactPage />} />
 
           {/* Authentication Routes */}
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
 
-          {/* Member Portal Routes */}
-          <Route path="/member/dashboard" element={<MemberDashboard />} />
+          {/* Member Portal Routes (Protected) */}
+          <Route
+            path="/member/dashboard"
+            element={
+              <ProtectedRoute>
+                <MemberDashboard />
+              </ProtectedRoute>
+            }
+          />
 
-          {/* Admin Dashboard Routes */}
-          <Route path="/admin/dashboard" element={<AdminDashboard />} />
-          <Route path="/admin" element={<AdminDashboard />} />
-          <Route path="/admin/members" element={<ManageMembers />} />
-          <Route path="/admin/content" element={<ManageContent />} />
-          <Route path="/admin/polls" element={<AdminPolls />} />
-          <Route path="/admin/streams" element={<AdminStreams />} />
-          <Route path="/admin/images" element={<ManageImages />} />
-          <Route path="/admin/events" element={<AdminEvents />} />
+          {/* Admin Dashboard Routes (Admin Protected) */}
+          <Route
+            path="/admin/dashboard"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/members"
+            element={
+              <ProtectedRoute requireAdmin>
+                <ManageMembers />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/content"
+            element={
+              <ProtectedRoute requireAdmin>
+                <ManageContent />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/polls"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminPolls />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/streams"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminStreams />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/images"
+            element={
+              <ProtectedRoute requireAdmin>
+                <ManageImages />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/events"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminEvents />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/leaders"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminLeaders />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/notifications"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminNotifications />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/admission"
+            element={
+              <ProtectedRoute requireAdmin>
+                <AdminAdmission />
+              </ProtectedRoute>
+            }
+          />
 
           {/* Fallback Route for 404 Not Found */}
           <Route

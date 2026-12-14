@@ -1,7 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-    User,
     CreditCard,
     Vote,
     Calendar,
@@ -14,9 +13,6 @@ import {
     Camera,
     Save,
     MapPin,
-    Briefcase,
-    Mail,
-    Phone,
     LogOut,
     Radio,
     ShieldCheck,
@@ -33,17 +29,26 @@ import {
     LinkIcon,
     X,
     Images,
+    Menu,
+    Globe,
+    Home,
 } from 'lucide-react';
-import Navbar from '../../components/layout/Navbar';
-import Footer from '../../components/layout/Footer';
+import logoImg from '../../assets/logo.png';
+import { SRI_LANKA_DISTRICTS } from '../../data/countries';
+import CountrySelect from '../../components/ui/CountrySelect';
 import { supabase } from '../../supabaseClient';
+import { useToast } from '../../components/ui/ToastProvider';
+import { uploadImageSmart, generateUniqueSlug, isValidHttpUrl } from '../../utils/imageUtils';
 
 export default function MemberDashboard() {
     const navigate = useNavigate();
+    const { toast } = useToast();
     const [activeTab, setActiveTab] = useState('overview');
+    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const [loading, setLoading] = useState(true);
     const [updating, setUpdating] = useState(false);
     const [downloadingCard, setDownloadingCard] = useState(false);
+    const [votingPollId, setVotingPollId] = useState(null);
 
     // Current User State
     const [currentUser, setCurrentUser] = useState(null);
@@ -89,11 +94,7 @@ export default function MemberDashboard() {
     // Ref to the physical card element so we can capture it as an image
     const cardRef = useRef(null);
 
-    useEffect(() => {
-        fetchMemberData();
-    }, []);
-
-    const fetchMemberData = async () => {
+    const fetchMemberData = useCallback(async () => {
         setLoading(true);
         try {
             // 1. Get logged in Auth User
@@ -107,8 +108,8 @@ export default function MemberDashboard() {
             const { data: dbUser } = await supabase
                 .from('users')
                 .select('*')
-                .eq('email', authUser.email)
-                .single();
+                .ilike('email', authUser.email)
+                .maybeSingle();
 
             if (dbUser) {
                 setCurrentUser(dbUser);
@@ -119,6 +120,7 @@ export default function MemberDashboard() {
                     occupation: dbUser.occupation || '',
                     company_name: dbUser.company_name || '',
                     country: dbUser.country || 'Sri Lanka',
+                    district: dbUser.district || '',
                     address: dbUser.address || '',
                 });
                 setImagePreview(dbUser.profile_image_url || null);
@@ -158,8 +160,12 @@ export default function MemberDashboard() {
                 setEventRsvps(rsvpMap);
             }
 
-            // 5. Fetch Live Video Streams
-            const { data: streamsData } = await supabase.from('live_streams').select('*');
+            // 5. Fetch Active Live Video Streams
+            const { data: streamsData } = await supabase
+                .from('live_streams')
+                .select('*')
+                .eq('is_live', true)
+                .order('created_at', { ascending: false });
             setLiveStreams(streamsData || []);
 
             // 6. Fetch System Notifications / Announcements
@@ -186,7 +192,11 @@ export default function MemberDashboard() {
         } finally {
             setLoading(false);
         }
-    };
+    }, [navigate]);
+
+    useEffect(() => {
+        fetchMemberData();
+    }, [fetchMemberData]);
 
     // Compress & Convert Image to Base64
     const handleImageChange = (e) => {
@@ -240,10 +250,10 @@ export default function MemberDashboard() {
 
             if (error) throw error;
 
-            alert('Profile update submitted! Changes are pending admin verification.');
+            toast.success('Profile update submitted! Changes are pending admin verification.');
             fetchMemberData();
         } catch (err) {
-            alert('Failed to submit updates: ' + err.message);
+            toast.error('Failed to submit updates: ' + err.message);
         } finally {
             setUpdating(false);
         }
@@ -257,16 +267,16 @@ export default function MemberDashboard() {
                 .from('users')
                 .update({
                     card_status: 'requested',
-                    card_requested_at: new Date(),
+                    card_requested_at: new Date().toISOString(),
                 })
                 .eq('id', currentUser.id);
 
             if (error) throw error;
 
-            alert('Membership card application submitted successfully!');
+            toast.success('Membership card application submitted successfully!');
             fetchMemberData();
         } catch (err) {
-            alert('Failed to apply for card: ' + err.message);
+            toast.error('Failed to apply for card: ' + err.message);
         } finally {
             setUpdating(false);
         }
@@ -274,6 +284,8 @@ export default function MemberDashboard() {
 
     // Submit Vote
     const handleCastVote = async (pollId, optionId) => {
+        if (!currentUser || votingPollId === pollId) return;
+        setVotingPollId(pollId);
         try {
             const { error } = await supabase.from('poll_votes').insert([
                 {
@@ -285,10 +297,12 @@ export default function MemberDashboard() {
 
             if (error) throw error;
 
-            setUserVotes({ ...userVotes, [pollId]: optionId });
-            alert('Vote submitted successfully!');
+            setUserVotes((prev) => ({ ...prev, [pollId]: optionId }));
+            toast.success('Vote submitted successfully!');
         } catch (err) {
-            alert('Failed to submit vote: ' + err.message);
+            toast.error('Failed to submit vote: ' + err.message);
+        } finally {
+            setVotingPollId(null);
         }
     };
 
@@ -304,7 +318,7 @@ export default function MemberDashboard() {
                         event_id: eventId,
                         user_id: currentUser.id,
                         status,
-                        responded_at: new Date(),
+                        responded_at: new Date().toISOString(),
                     },
                     { onConflict: 'event_id,user_id' }
                 );
@@ -312,8 +326,9 @@ export default function MemberDashboard() {
             if (error) throw error;
 
             setEventRsvps((prev) => ({ ...prev, [eventId]: status }));
+            toast.success(status === 'attending' ? 'RSVP confirmed: Attending!' : 'RSVP updated.');
         } catch (err) {
-            alert('Failed to submit your response: ' + err.message);
+            toast.error('Failed to submit your response: ' + err.message);
         } finally {
             setRsvpLoading(null);
         }
@@ -321,17 +336,8 @@ export default function MemberDashboard() {
 
     // --- Multi-photo helpers for the article submission modal ---
 
-    const convertFileToBase64Async = (file) => {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.readAsDataURL(file);
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = (error) => reject(error);
-        });
-    };
-
     const handleArticleFilesSelected = (e) => {
-        const files = Array.from(e.target.files || []);
+        const files = Array.from(e.target.files || []).filter((f) => f.type?.startsWith('image/'));
         if (files.length === 0) return;
 
         const newEntries = files.map((file) => ({
@@ -348,6 +354,10 @@ export default function MemberDashboard() {
     const handleAddArticleImageUrl = () => {
         const trimmed = articleImageUrlInput.trim();
         if (!trimmed) return;
+        if (!isValidHttpUrl(trimmed)) {
+            toast.error('Please enter a valid http:// or https:// image URL.');
+            return;
+        }
 
         setPendingArticleImages((prev) => [
             ...prev,
@@ -394,19 +404,22 @@ export default function MemberDashboard() {
     // Submit a New Article for Admin Review
     const handleSubmitArticle = async (e) => {
         e.preventDefault();
+        if (!currentUser) return;
         setSubmittingArticle(true);
         try {
-            const generatedSlug = `${articleData.title
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, '-')
-                .replace(/(^-|-$)+/g, '')}-${Date.now()}`;
+            const generatedSlug = generateUniqueSlug(articleData.title, 'article');
 
-            // Resolve every pending photo (file -> base64, url -> as-is).
-            // pendingArticleImages[0] is always the cover photo.
+            // Upload files via smart compression/storage to avoid Postgres bloat
             const resolvedImages = [];
             for (const item of pendingArticleImages) {
                 if (item.source === 'file') {
-                    resolvedImages.push(await convertFileToBase64Async(item.file));
+                    const uploaded = await uploadImageSmart(item.file, {
+                        bucket: 'blog-images',
+                        folder: 'member-articles',
+                        maxDimension: 1400,
+                        quality: 0.82,
+                    });
+                    resolvedImages.push(uploaded.url);
                 } else {
                     resolvedImages.push(item.url);
                 }
@@ -414,9 +427,9 @@ export default function MemberDashboard() {
 
             const { error } = await supabase.from('blog_posts').insert([
                 {
-                    title: articleData.title,
+                    title: articleData.title.trim(),
                     slug: generatedSlug,
-                    content: articleData.content,
+                    content: articleData.content.trim(),
                     images: resolvedImages,
                     featured_image_url: resolvedImages[0] || null,
                     author_name: currentUser.full_name,
@@ -427,11 +440,11 @@ export default function MemberDashboard() {
 
             if (error) throw error;
 
-            alert('Article submitted successfully! It will appear once approved by an admin.');
+            toast.success('Article submitted for admin review!');
             closeArticleModal();
             fetchMemberData();
         } catch (err) {
-            alert('Failed to submit article: ' + err.message);
+            toast.error('Failed to submit article: ' + err.message);
         } finally {
             setSubmittingArticle(false);
         }
@@ -496,83 +509,331 @@ export default function MemberDashboard() {
         );
     }
 
-    const memberIdString = currentUser?.index_number || `HAMI-OBA-${String(currentUser?.id || 1).padStart(2, '0')}`;
+    if (!currentUser) {
+        return (
+            <div className="bg-slate-950 min-h-screen text-slate-100 flex flex-col justify-center items-center gap-4 font-sans px-4 text-center">
+                <p className="text-sm font-bold text-white">Member Profile Not Found</p>
+                <p className="text-xs text-slate-400 max-w-sm">
+                    We couldn't load your alumni profile record. Please try refreshing or sign in again.
+                </p>
+                <button
+                    type="button"
+                    onClick={fetchMemberData}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                >
+                    Retry Loading
+                </button>
+            </div>
+        );
+    }
+
+    const memberIdString =
+        currentUser?.member_code ||
+        `HAMI-OBA-${String(currentUser?.id || 1).slice(0, 6).padStart(2, '0')}`;
     const formattedIssuedDate = currentUser?.card_issued_at ? new Date(currentUser.card_issued_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'N/A';
     const formattedExpiryDate = currentUser?.card_expires_at ? new Date(currentUser.card_expires_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : 'N/A';
 
-    return (
-        <div className="bg-slate-950 min-h-screen text-slate-100 flex flex-col justify-between font-sans selection:bg-emerald-500 selection:text-white overflow-x-hidden">
-            <Navbar />
+    const MEMBER_TABS = [
+        { id: 'overview', label: 'Overview & ID Card', icon: CreditCard },
+        { id: 'edit-profile', label: 'Edit Profile', icon: Edit },
+        { id: 'polls', label: 'Voting & Polls', icon: Vote, badge: polls.length },
+        { id: 'events', label: 'Events Schedule', icon: Calendar, badge: events.length },
+        { id: 'live', label: 'Live Broadcasts', icon: Video, isLive: liveStreams.length > 0 },
+        { id: 'articles', label: 'My Articles', icon: Newspaper, badge: myArticles.length },
+        { id: 'notifications', label: 'Announcements', icon: Bell, badge: notifications.length },
+    ];
 
-            <main className="pt-24 sm:pt-28 pb-16 sm:pb-20 px-3 xs:px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full flex-grow space-y-5 sm:space-y-8">
+    const activeTabObj = MEMBER_TABS.find((t) => t.id === activeTab) || MEMBER_TABS[0];
 
-                {/* Top Profile Header */}
-                <div className="bg-slate-900/80 border border-slate-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 lg:p-8 backdrop-blur-xl shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-4 sm:gap-6">
-                    <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-5 text-center sm:text-left w-full sm:w-auto min-w-0">
-                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-slate-950 border-2 border-emerald-500/40 overflow-hidden flex items-center justify-center shadow-lg shrink-0">
-                            {currentUser?.profile_image_url ? (
-                                <img src={currentUser.profile_image_url} alt="" className="w-full h-full object-cover" />
-                            ) : (
-                                <span className="text-2xl sm:text-3xl font-bold text-emerald-400 uppercase">
-                                    {currentUser?.full_name?.charAt(0)}
-                                </span>
-                            )}
-                        </div>
-                        <div className="min-w-0 max-w-full">
-                            <h1 className="text-lg sm:text-xl lg:text-2xl font-extrabold text-white break-words">
-                                {currentUser?.full_name}
-                            </h1>
-                            <p className="text-[11px] sm:text-xs text-emerald-400 font-medium mt-0.5 break-words">
-                                Batch {currentUser?.batch_year} • {currentUser?.occupation || 'Member'}
-                            </p>
-                            <span className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2.5 py-0.5 rounded-full border mt-2 capitalize ${currentUser?.approval_status === 'approved'
-                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                                : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-                                }`}>
-                                <CheckCircle2 size={12} />
-                                {currentUser?.approval_status} Member
+    const memberSidebarContent = (
+        <div className="flex flex-col h-full bg-slate-900 border-r border-slate-800/90 overflow-y-auto">
+            {/* Brand Crest */}
+            <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between gap-3 shrink-0">
+                <Link to="/" className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-white border border-emerald-400/40 p-1 shadow-lg shrink-0 overflow-hidden">
+                        <img src={logoImg} alt="Majlisul Hamiyyeen Logo" className="w-full h-full object-contain" />
+                    </div>
+                    <div className="min-w-0">
+                        <h2 className="text-sm font-black tracking-tight text-white truncate">
+                            Member Portal
+                        </h2>
+                        <p className="text-[10px] text-emerald-400 font-semibold uppercase tracking-wider truncate">
+                            Majlisul Hamiyyeen
+                        </p>
+                    </div>
+                </Link>
+
+                <button
+                    type="button"
+                    onClick={() => setMobileMenuOpen(false)}
+                    aria-label="Close member menu"
+                    className="lg:hidden p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800"
+                >
+                    <X size={18} />
+                </button>
+            </div>
+
+            {/* Member Profile Mini Card */}
+            <div className="px-4 py-4 border-b border-slate-800/60 shrink-0">
+                <div className="p-3 rounded-2xl bg-slate-950/70 border border-slate-800/80 flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-xl bg-slate-900 border border-emerald-500/40 overflow-hidden flex items-center justify-center shrink-0">
+                        {currentUser?.profile_image_url ? (
+                            <img src={currentUser.profile_image_url} alt="" className="w-full h-full object-cover" />
+                        ) : (
+                            <span className="text-base font-black text-emerald-400 uppercase">
+                                {currentUser?.full_name?.charAt(0)}
                             </span>
+                        )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-white truncate">{currentUser?.full_name}</p>
+                        <p className="text-[10px] font-mono font-bold text-emerald-400 truncate mt-0.5">
+                            {memberIdString}
+                        </p>
+                        <p className="text-[10px] text-slate-400 truncate">
+                            Batch {currentUser?.batch_year || 'N/A'}
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            {/* Navigation Items */}
+            <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Member portal navigation">
+                {MEMBER_TABS.map((tab) => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                                setActiveTab(tab.id);
+                                setMobileMenuOpen(false);
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all border ${
+                                active
+                                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 shadow-sm'
+                                    : 'text-slate-400 hover:text-white hover:bg-slate-800/70 border-transparent'
+                            }`}
+                        >
+                            <span className="flex items-center gap-3 min-w-0">
+                                <Icon size={17} className="shrink-0" />
+                                <span className="truncate">{tab.label}</span>
+                            </span>
+                            {tab.isLive ? (
+                                <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-400 text-[9px] font-extrabold uppercase animate-pulse shrink-0">
+                                    LIVE
+                                </span>
+                            ) : tab.badge > 0 ? (
+                                <span
+                                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                                        active
+                                            ? 'bg-emerald-500/25 text-emerald-300'
+                                            : 'bg-slate-800 text-slate-400'
+                                    }`}
+                                >
+                                    {tab.badge}
+                                </span>
+                            ) : null}
+                        </button>
+                    );
+                })}
+            </nav>
+
+            {/* Footer Links */}
+            <div className="p-3 border-t border-slate-800/80 space-y-1.5 shrink-0">
+                <Link
+                    to="/"
+                    className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/70 transition-all"
+                >
+                    <Home size={16} className="shrink-0" />
+                    <span>Visit Website</span>
+                </Link>
+                <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition-all"
+                >
+                    <LogOut size={16} className="shrink-0" />
+                    <span>Sign Out</span>
+                </button>
+            </div>
+        </div>
+    );
+
+    return (
+        <div className="min-h-screen bg-slate-950 text-slate-100 flex font-sans selection:bg-emerald-500 selection:text-white">
+            {/* Fixed Desktop Left Sidebar */}
+            <aside className="hidden lg:block fixed inset-y-0 left-0 z-40 w-64">
+                {memberSidebarContent}
+            </aside>
+
+            {/* Mobile / Tablet Slide-In Drawer */}
+            {mobileMenuOpen && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Member navigation drawer"
+                    className="fixed inset-0 z-50 lg:hidden flex"
+                >
+                    <div
+                        className="fixed inset-0 bg-black/75 backdrop-blur-sm animate-fadeIn"
+                        onClick={() => setMobileMenuOpen(false)}
+                    />
+                    <aside className="relative z-10 w-72 max-w-[85vw] h-full shadow-2xl">
+                        {memberSidebarContent}
+                    </aside>
+                </div>
+            )}
+
+            {/* Right Pane */}
+            <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
+                {/* Truly Fixed Top Header Bar (never scrolls away on any browser) */}
+                <header className="fixed top-0 left-0 right-0 lg:left-64 z-30 h-16 bg-slate-900/95 backdrop-blur-md border-b border-slate-800/90 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 shadow-lg shadow-slate-950/40">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <button
+                            type="button"
+                            onClick={() => setMobileMenuOpen(true)}
+                            aria-label="Open member menu"
+                            className="lg:hidden p-2 -ml-1 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                        >
+                            <Menu size={20} />
+                        </button>
+                        <div className="min-w-0">
+                            <p className="hidden sm:block text-[10px] font-bold uppercase tracking-wider text-emerald-400 leading-none">
+                                Majlisul Hamiyyeen Member Portal
+                            </p>
+                            <h1 className="text-sm sm:text-base font-extrabold text-white truncate leading-tight sm:mt-0.5">
+                                {activeTabObj.label}
+                            </h1>
                         </div>
                     </div>
 
-                    <button
-                        onClick={handleLogout}
-                        className="w-full sm:w-auto shrink-0 px-4 py-2.5 sm:py-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-rose-500/40 text-slate-400 hover:text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                    >
-                        <LogOut size={16} />
-                        <span>Logout</span>
-                    </button>
-                </div>
+                    <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                        <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-mono font-bold text-emerald-300">
+                            {memberIdString}
+                        </span>
 
-                {/* Dashboard Tabs Navigation */}
-                <div className="-mx-3 xs:-mx-4 sm:mx-0 px-3 xs:px-4 sm:px-1.5">
-                    <div className="flex overflow-x-auto scrollbar-none gap-2 bg-slate-900/60 p-1.5 rounded-2xl border border-slate-800 backdrop-blur-md snap-x snap-mandatory">
-                        {[
-                            { id: 'overview', label: 'Overview & Card', icon: CreditCard },
-                            { id: 'edit-profile', label: 'Edit Profile', icon: Edit },
-                            { id: 'polls', label: 'Voting & Polls', icon: Vote },
-                            { id: 'events', label: 'Events Schedule', icon: Calendar },
-                            { id: 'live', label: 'Live Stream', icon: Video },
-                            { id: 'articles', label: 'My Articles', icon: Newspaper },
-                            { id: 'notifications', label: 'Notifications', icon: Bell },
-                        ].map((tab) => {
-                            const Icon = tab.icon;
-                            return (
-                                <button
-                                    key={tab.id}
-                                    onClick={() => setActiveTab(tab.id)}
-                                    className={`snap-start shrink-0 flex items-center gap-2 px-3.5 sm:px-4 py-2.5 rounded-xl text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-all ${activeTab === tab.id
-                                        ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-900/40'
-                                        : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                                        }`}
-                                >
-                                    <Icon size={16} className="shrink-0" />
-                                    <span>{tab.label}</span>
-                                </button>
-                            );
-                        })}
+                        <Link
+                            to="/"
+                            title="Visit Public Website"
+                            className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 text-xs font-semibold text-slate-300 hover:text-white transition-colors"
+                        >
+                            <Globe size={14} className="text-emerald-400" />
+                            <span>Website</span>
+                        </Link>
+
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('notifications')}
+                            aria-label="Announcements"
+                            title="View Announcements"
+                            className="relative p-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-amber-400 transition-colors"
+                        >
+                            <Bell size={17} />
+                            {notifications.length > 0 && (
+                                <span className="w-2 h-2 rounded-full bg-emerald-400 absolute top-1.5 right-1.5" />
+                            )}
+                        </button>
                     </div>
-                </div>
+                </header>
+
+                {/* Scrollable Content Workspace (padded below fixed 64px top bar) */}
+                <main className="flex-1 pt-20 sm:pt-24 pb-8 px-4 sm:px-6 lg:px-8 max-w-6xl w-full mx-auto space-y-6">
+                    {/* Quick Member Summary Strip on Overview */}
+                    {activeTab === 'overview' && (
+                        <div className="space-y-6">
+                            {/* Welcome Banner */}
+                            <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-emerald-950/40 border border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
+                                <div className="flex items-center gap-4 min-w-0">
+                                    <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-slate-950 border-2 border-emerald-500/40 overflow-hidden flex items-center justify-center shrink-0">
+                                        {currentUser?.profile_image_url ? (
+                                            <img src={currentUser.profile_image_url} alt="" className="w-full h-full object-cover" />
+                                        ) : (
+                                            <span className="text-2xl font-black text-emerald-400 uppercase">
+                                                {currentUser?.full_name?.charAt(0)}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <div className="min-w-0">
+                                        <h2 className="text-lg sm:text-xl font-extrabold text-white truncate">
+                                            Assalamu Alaikum, {currentUser?.full_name}
+                                        </h2>
+                                        <p className="text-xs text-slate-400 mt-0.5 truncate">
+                                            Batch {currentUser?.batch_year || 'N/A'} • {currentUser?.occupation || 'Alumni Member'} • {currentUser?.district ? `${currentUser.district}, ` : ''}{currentUser?.country || 'Sri Lanka'}
+                                        </p>
+                                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                                            <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-slate-950 border border-emerald-500/30 text-emerald-300">
+                                                ID: {memberIdString}
+                                            </span>
+                                            <span className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2.5 py-0.5 rounded-full border capitalize ${
+                                                currentUser?.approval_status === 'approved'
+                                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                                    : currentUser?.approval_status === 'rejected'
+                                                        ? 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+                                                        : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                            }`}>
+                                                {currentUser?.approval_status === 'approved' ? (
+                                                    <CheckCircle2 size={12} />
+                                                ) : currentUser?.approval_status === 'rejected' ? (
+                                                    <XCircle size={12} />
+                                                ) : (
+                                                    <Clock size={12} />
+                                                )}
+                                                {currentUser?.approval_status || 'pending'} Member
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('edit-profile')}
+                                    className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-emerald-600 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors shrink-0"
+                                >
+                                    <Edit size={14} />
+                                    <span>Edit Profile</span>
+                                </button>
+                            </div>
+
+                            {/* Quick Stats Cards */}
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('polls')}
+                                    className="text-left p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-emerald-500/40 transition-colors"
+                                >
+                                    <p className="text-[11px] text-slate-400 font-medium">Active Polls</p>
+                                    <p className="text-2xl font-black text-white mt-1">{polls.length}</p>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('events')}
+                                    className="text-left p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-teal-500/40 transition-colors"
+                                >
+                                    <p className="text-[11px] text-slate-400 font-medium">Scheduled Events</p>
+                                    <p className="text-2xl font-black text-white mt-1">{events.length}</p>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('articles')}
+                                    className="text-left p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-cyan-500/40 transition-colors"
+                                >
+                                    <p className="text-[11px] text-slate-400 font-medium">My Articles</p>
+                                    <p className="text-2xl font-black text-white mt-1">{myArticles.length}</p>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('notifications')}
+                                    className="text-left p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-amber-500/40 transition-colors"
+                                >
+                                    <p className="text-[11px] text-slate-400 font-medium">Announcements</p>
+                                    <p className="text-2xl font-black text-white mt-1">{notifications.length}</p>
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                 {/* TAB 1: OVERVIEW & MEMBERSHIP CARD */}
                 {activeTab === 'overview' && (
@@ -584,7 +845,7 @@ export default function MemberDashboard() {
                                 ref={cardRef}
                                 className="relative rounded-2xl sm:rounded-[28px] p-[3px] bg-gradient-to-br from-amber-300 via-yellow-600 to-amber-400 shadow-2xl max-w-full"
                             >
-                                <div className="relative rounded-[18px] sm:rounded-[26px] bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 p-4 xs:p-5 sm:p-8 space-y-4 sm:space-y-5 overflow-hidden">
+                                <div className="relative rounded-[18px] sm:rounded-[26px] bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 p-5 sm:p-7 space-y-4 sm:space-y-5 overflow-hidden">
 
                                     {/* Ambient glow */}
                                     <div className="absolute top-0 right-0 w-32 h-32 sm:w-44 sm:h-44 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
@@ -597,11 +858,11 @@ export default function MemberDashboard() {
                                         </div>
                                     </div>
 
-                                    {/* Header */}
+                                    {/* Header with Official Crest Logo */}
                                     <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 pb-3 relative z-10">
                                         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                                            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center text-white font-black text-xs sm:text-sm shadow-md shrink-0">
-                                                MH
+                                            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white p-1 border border-amber-400/50 flex items-center justify-center shadow-md shrink-0">
+                                                <img src={logoImg} alt="Crest" className="w-full h-full object-contain" />
                                             </div>
                                             <div className="min-w-0">
                                                 <h4 className="text-[11px] sm:text-xs font-black text-white uppercase tracking-wider truncate">Majlisul Hamiyyeen</h4>
@@ -682,7 +943,7 @@ export default function MemberDashboard() {
 
                             {/* Card Application / Download Actions (outside captured card) */}
                             <div className="pt-4">
-                                {currentUser?.card_status === 'none' && (
+                                {(!currentUser?.card_status || currentUser.card_status === 'none') && (
                                     <button
                                         onClick={handleApplyMembershipCard}
                                         disabled={updating}
@@ -732,6 +993,9 @@ export default function MemberDashboard() {
                                         <li>Name: {currentUser.pending_edits.full_name}</li>
                                         <li>Phone: {currentUser.pending_edits.phone}</li>
                                         <li>Occupation: {currentUser.pending_edits.occupation}</li>
+                                        {currentUser.pending_edits.district && (
+                                            <li>District: {currentUser.pending_edits.district}</li>
+                                        )}
                                     </ul>
                                     <p className="text-[10px] text-slate-400 pt-1">Once approved by an admin, your public profile will automatically update.</p>
                                 </div>
@@ -793,9 +1057,44 @@ export default function MemberDashboard() {
                                     <input type="text" value={profileData.company_name} onChange={(e) => setProfileData({ ...profileData, company_name: e.target.value })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 sm:py-2 text-white focus:outline-none focus:border-emerald-500" />
                                 </div>
                                 <div>
-                                    <label className="block text-slate-300 font-medium mb-1">Country *</label>
-                                    <input type="text" required value={profileData.country} onChange={(e) => setProfileData({ ...profileData, country: e.target.value })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 sm:py-2 text-white focus:outline-none focus:border-emerald-500" />
+                                    <label htmlFor="member-country" className="block text-slate-300 font-medium mb-1">
+                                        Country *
+                                    </label>
+                                    <CountrySelect
+                                        id="member-country"
+                                        value={profileData.country || ''}
+                                        onChange={(selectedCountry) =>
+                                            setProfileData({ ...profileData, country: selectedCountry })
+                                        }
+                                    />
                                 </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-slate-300 font-medium mb-1">District (Sri Lanka — 25 Districts)</label>
+                                <select
+                                    value={profileData.district || ''}
+                                    onChange={(e) => setProfileData({ ...profileData, district: e.target.value })}
+                                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 sm:py-2 text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+                                >
+                                    <option value="" className="bg-slate-900">Select district...</option>
+                                    {SRI_LANKA_DISTRICTS.map((dist) => (
+                                        <option key={dist} value={dist} className="bg-slate-900">
+                                            {dist}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block text-slate-300 font-medium mb-1">Address (Optional)</label>
+                                <textarea
+                                    rows={2}
+                                    value={profileData.address || ''}
+                                    onChange={(e) => setProfileData({ ...profileData, address: e.target.value })}
+                                    placeholder="Your current residential address"
+                                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 sm:py-2 text-white focus:outline-none focus:border-emerald-500"
+                                />
                             </div>
 
                             <button type="submit" disabled={updating} className="w-full py-3 sm:py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-all shadow-lg flex items-center justify-center gap-2 mt-4 disabled:opacity-50">
@@ -817,8 +1116,9 @@ export default function MemberDashboard() {
                         {polls.length > 0 ? (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
                                 {polls.map((poll) => {
-                                    const hasVoted = Boolean(userVotes[poll.id]);
+                                    const hasVoted = userVotes[poll.id] !== undefined;
                                     const selectedOptId = userVotes[poll.id];
+                                    const isVoting = votingPollId === poll.id;
 
                                     return (
                                         <div key={poll.id} className="bg-slate-900/80 border border-slate-800 rounded-2xl sm:rounded-3xl p-5 sm:p-6 space-y-4 backdrop-blur-xl">
@@ -829,8 +1129,8 @@ export default function MemberDashboard() {
                                                 {poll.options?.map((opt) => (
                                                     <button
                                                         key={opt.id}
-                                                        onClick={() => !hasVoted && handleCastVote(poll.id, opt.id)}
-                                                        disabled={hasVoted}
+                                                        onClick={() => !hasVoted && !isVoting && handleCastVote(poll.id, opt.id)}
+                                                        disabled={hasVoted || isVoting}
                                                         className={`w-full p-3 rounded-xl border text-xs font-semibold text-left flex items-center justify-between gap-2 transition-all ${selectedOptId === opt.id
                                                             ? 'bg-emerald-600/20 border-emerald-500 text-emerald-400'
                                                             : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
@@ -882,7 +1182,7 @@ export default function MemberDashboard() {
                                             </div>
 
                                             <div className="border-t border-slate-800/80 pt-3 text-[11px] text-slate-400 space-y-1">
-                                                <div className="flex items-center gap-1.5"><Calendar size={13} className="text-emerald-400 shrink-0" /> <span className="break-words">{ev.event_date} at {ev.event_time}</span></div>
+                                                <div className="flex items-center gap-1.5"><Calendar size={13} className="text-emerald-400 shrink-0" /> <span className="break-words">{ev.event_date}{ev.event_time ? ` at ${ev.event_time}` : ''}</span></div>
                                                 <div className="flex items-center gap-1.5"><MapPin size={13} className="text-emerald-400 shrink-0" /> <span className="break-words">{ev.location}</span></div>
                                             </div>
 
@@ -1281,8 +1581,7 @@ export default function MemberDashboard() {
                     </div>
                 </div>
             )}
-
-            <Footer />
+            </div>
         </div>
     );
 }

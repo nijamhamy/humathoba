@@ -1,19 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Link } from 'react-router-dom';
 import {
-    Users,
     Search,
     Check,
     X,
     Trash2,
-    ArrowLeft,
     Loader2,
-    CheckCircle2,
-    Clock,
-    XCircle,
     ShieldCheck,
     Filter,
-    Phone,
     Mail,
     MapPin,
     Briefcase,
@@ -25,17 +18,20 @@ import {
     Power,
     Calendar,
     Award,
-    QrCode,
     Barcode,
     Download,
-    FileText,
-    RotateCcw
+    RotateCcw,
+    Users
 } from 'lucide-react';
 import { supabase } from '../../supabaseClient';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import AdminLayout from '../../components/layout/AdminLayout';
+import { useToast } from '../../components/ui/ToastProvider';
+import { SRI_LANKA_DISTRICTS } from '../../data/countries';
 
 export default function ManageMembers() {
+    const { toast, confirm } = useToast();
     const [members, setMembers] = useState([]);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
@@ -99,8 +95,18 @@ export default function ManageMembers() {
     const getFormattedMemberId = (member) => {
         if (member.member_code) return member.member_code;
 
-        const index = members.findIndex(m => m.id === member.id);
-        const sequenceNum = index >= 0 ? index + 1 : member.id;
+        // Avoid collisions with already-issued codes even if earlier members were deleted
+        let maxIssued = 0;
+        members.forEach((m) => {
+            if (m.member_code) {
+                const match = String(m.member_code).match(/HAMI-OBA-(\d+)$/i);
+                if (match) maxIssued = Math.max(maxIssued, parseInt(match[1], 10));
+            }
+        });
+        const unissuedBefore = members
+            .filter((m) => !m.member_code)
+            .findIndex((m) => m.id === member.id);
+        const sequenceNum = maxIssued + (unissuedBefore >= 0 ? unissuedBefore + 1 : 1);
         const paddedNum = String(sequenceNum).padStart(2, '0');
         return `HAMI-OBA-${paddedNum}`;
     };
@@ -109,15 +115,15 @@ export default function ManageMembers() {
         try {
             const { error } = await supabase
                 .from('users')
-                .update({ approval_status: 'approved', approved_at: new Date() })
+                .update({ approval_status: 'approved', approved_at: new Date().toISOString() })
                 .eq('id', id);
 
             if (error) throw error;
 
-            setMembers(members.map(m => m.id === id ? { ...m, approval_status: 'approved' } : m));
-            alert('Member account approved successfully!');
+            setMembers((prev) => prev.map((m) => (m.id === id ? { ...m, approval_status: 'approved' } : m)));
+            toast.success('Member account approved successfully!');
         } catch (err) {
-            alert('Failed to approve member: ' + err.message);
+            toast.error('Failed to approve member: ' + err.message);
         }
     };
 
@@ -130,10 +136,10 @@ export default function ManageMembers() {
 
             if (error) throw error;
 
-            setMembers(members.map(m => m.id === id ? { ...m, approval_status: 'rejected' } : m));
-            alert('Member registration rejected.');
+            setMembers((prev) => prev.map((m) => (m.id === id ? { ...m, approval_status: 'rejected' } : m)));
+            toast.info('Member registration rejected.');
         } catch (err) {
-            alert('Failed to reject member: ' + err.message);
+            toast.error('Failed to reject member: ' + err.message);
         }
     };
 
@@ -141,25 +147,27 @@ export default function ManageMembers() {
     const handleApproveEdits = async (member) => {
         setUpdating(true);
         try {
-            const edits = member.pending_edits;
+            const edits = member.pending_edits || {};
+            const parsedBatch = edits.batch_year !== undefined ? parseInt(edits.batch_year, 10) : member.batch_year;
             const { error } = await supabase
                 .from('users')
                 .update({
-                    full_name: edits.full_name || member.full_name,
-                    phone: edits.phone || member.phone,
-                    batch_year: parseInt(edits.batch_year, 10) || member.batch_year,
-                    occupation: edits.occupation || member.occupation,
-                    company_name: edits.company_name || member.company_name,
-                    country: edits.country || member.country,
-                    address: edits.address || member.address,
-                    profile_image_url: edits.profile_image_url || member.profile_image_url,
-                    pending_edits: null // Clear pending edits after approval
+                    full_name: edits.full_name?.trim() || member.full_name,
+                    phone: edits.phone !== undefined ? edits.phone : member.phone,
+                    batch_year: !Number.isNaN(parsedBatch) ? parsedBatch : member.batch_year,
+                    occupation: edits.occupation !== undefined ? edits.occupation : member.occupation,
+                    company_name: edits.company_name !== undefined ? edits.company_name : member.company_name,
+                    country: edits.country !== undefined ? edits.country : member.country,
+                    district: edits.district !== undefined ? edits.district : member.district,
+                    address: edits.address !== undefined ? edits.address : member.address,
+                    profile_image_url: edits.profile_image_url ?? member.profile_image_url,
+                    pending_edits: null,
                 })
                 .eq('id', member.id);
 
             if (error) throw error;
 
-            alert('Member profile updates approved and applied!');
+            toast.success('Member profile updates approved and applied!');
             setPendingEditsMember(null);
             fetchMembers();
         } catch (err) {
@@ -179,11 +187,11 @@ export default function ManageMembers() {
 
             if (error) throw error;
 
-            alert('Pending profile edits rejected.');
+            toast.info('Pending profile edits rejected.');
             setPendingEditsMember(null);
             fetchMembers();
         } catch (err) {
-            alert('Failed to reject edits: ' + err.message);
+            toast.error('Failed to reject edits: ' + err.message);
         }
     };
 
@@ -194,7 +202,7 @@ export default function ManageMembers() {
             const activeYears = customYearsInput ? parseInt(customYearsInput, 10) : parseInt(subscriptionYears, 10);
 
             if (isNaN(activeYears) || activeYears <= 0) {
-                alert('Please enter a valid number of years.');
+                toast.error('Please enter a valid number of years (1 or more).');
                 setUpdating(false);
                 return;
             }
@@ -203,38 +211,57 @@ export default function ManageMembers() {
             const expiryDate = new Date();
             expiryDate.setFullYear(issuedDate.getFullYear() + activeYears);
 
-            // System-generated Auto ID only — never comes from user input,
-            // and is stored in `member_code`, NOT `index_number`.
-            const autoMemberId = getFormattedMemberId(member);
+            // Never overwrite an existing permanent DB member_code
+            const autoMemberId = member.member_code || getFormattedMemberId(member);
 
-            // Update card parameters
-            const { error } = await supabase
+            const fullPayload = {
+                card_status: 'issued',
+                card_issued_at: issuedDate.toISOString(),
+                card_expires_at: expiryDate.toISOString(),
+                card_subscription_years: activeYears,
+                ...(member.member_code ? {} : { member_code: autoMemberId }),
+            };
+
+            let finalError = null;
+            const attempt1 = await supabase
                 .from('users')
-                .update({
-                    card_status: 'issued',
-                    member_code: autoMemberId,
-                    card_issued_at: issuedDate,
-                    card_expires_at: expiryDate,
-                    card_subscription_years: activeYears
-                })
+                .update(fullPayload)
                 .eq('id', member.id);
 
-            if (error) {
-                // Fallback update if new date/member_code columns are missing
-                console.warn("Column update failed, fallback update:", error.message);
-                const { error: fallbackErr } = await supabase
-                    .from('users')
-                    .update({ card_status: 'issued', member_code: autoMemberId })
-                    .eq('id', member.id);
+            finalError = attempt1.error;
 
-                if (fallbackErr) throw fallbackErr;
+            if (finalError) {
+                console.warn('Full card update failed, retrying without member_code:', finalError.message);
+                const attempt2 = await supabase
+                    .from('users')
+                    .update({
+                        card_status: 'issued',
+                        card_issued_at: issuedDate.toISOString(),
+                        card_expires_at: expiryDate.toISOString(),
+                        card_subscription_years: activeYears,
+                    })
+                    .eq('id', member.id);
+                finalError = attempt2.error;
             }
 
-            alert(`Digital Membership Card issued successfully! ID: ${autoMemberId} (Valid for ${activeYears} Year(s) until ${expiryDate.toLocaleDateString()})`);
+            if (finalError) {
+                console.warn('Date card update failed, retrying with card_status only:', finalError.message);
+                const attempt3 = await supabase
+                    .from('users')
+                    .update({ card_status: 'issued' })
+                    .eq('id', member.id);
+                finalError = attempt3.error;
+            }
+
+            if (finalError) throw finalError;
+
+            toast.success(
+                `Membership Card issued! ID: ${autoMemberId} (Valid ${activeYears} Year${activeYears > 1 ? 's' : ''} until ${expiryDate.toLocaleDateString()})`
+            );
             setCardModalMember(null);
             fetchMembers();
         } catch (err) {
-            alert('Failed to issue membership card: ' + err.message);
+            toast.error('Failed to issue membership card: ' + err.message);
         } finally {
             setUpdating(false);
         }
@@ -242,7 +269,13 @@ export default function ManageMembers() {
 
     // Deactivate Card Action
     const handleDeactivateCard = async (memberId) => {
-        if (!window.confirm('Are you sure you want to deactivate this member\'s ID card?')) return;
+        const ok = await confirm({
+            title: 'Deactivate Membership Card?',
+            message: 'Are you sure you want to deactivate this member\'s digital ID card?',
+            confirmText: 'Deactivate Card',
+            variant: 'danger',
+        });
+        if (!ok) return;
         setUpdating(true);
         try {
             const { error } = await supabase
@@ -252,11 +285,11 @@ export default function ManageMembers() {
 
             if (error) throw error;
 
-            alert('Membership card deactivated successfully!');
+            toast.success('Membership card deactivated.');
             setCardModalMember(null);
             fetchMembers();
         } catch (err) {
-            alert('Failed to deactivate card: ' + err.message);
+            toast.error('Failed to deactivate card: ' + err.message);
         } finally {
             setUpdating(false);
         }
@@ -273,6 +306,7 @@ export default function ManageMembers() {
             occupation: member.occupation || '',
             company_name: member.company_name || '',
             country: member.country || '',
+            district: member.district || '',
             address: member.address || '',
             index_number: member.index_number || '',
         });
@@ -287,7 +321,7 @@ export default function ManageMembers() {
         if (!editMember) return;
 
         if (!editFormData.full_name?.trim()) {
-            alert('Full name is required.');
+            toast.error('Full name is required.');
             return;
         }
 
@@ -302,34 +336,41 @@ export default function ManageMembers() {
                     occupation: editFormData.occupation?.trim() || null,
                     company_name: editFormData.company_name?.trim() || null,
                     country: editFormData.country?.trim() || null,
+                    district: editFormData.district?.trim() || null,
                     address: editFormData.address?.trim() || null,
-                    index_number: editFormData.index_number?.trim() || null, // optional info only — never used as Auto ID
+                    index_number: editFormData.index_number?.trim() || null,
                 })
                 .eq('id', editMember.id);
 
             if (error) throw error;
 
-            alert('Member details updated successfully!');
+            toast.success('Member details updated successfully!');
             setEditMember(null);
             fetchMembers();
         } catch (err) {
-            alert('Failed to update member: ' + err.message);
+            toast.error('Failed to update member: ' + err.message);
         } finally {
             setSavingEdit(false);
         }
     };
 
     const handleDeleteMember = async (id) => {
-        if (!window.confirm('Are you sure you want to delete this member from the database?')) return;
+        const ok = await confirm({
+            title: 'Delete Member Permanently?',
+            message: 'Are you sure you want to delete this member from the database? This cannot be undone.',
+            confirmText: 'Delete Member',
+            variant: 'danger',
+        });
+        if (!ok) return;
 
         try {
             const { error } = await supabase.from('users').delete().eq('id', id);
             if (error) throw error;
 
-            setMembers(members.filter(m => m.id !== id));
-            alert('Member deleted successfully!');
+            setMembers((prev) => prev.filter((m) => m.id !== id));
+            toast.success('Member deleted successfully!');
         } catch (err) {
-            alert('Failed to delete member: ' + err.message);
+            toast.error('Failed to delete member: ' + err.message);
         }
     };
 
@@ -506,69 +547,66 @@ export default function ManageMembers() {
                     8: { cellWidth: 26 }   // Approval Status
                 },
                 margin: { left: 14, right: 14 },
-                didDrawPage: (data) => {
-                    // Footer with page number on every page
-                    const pageCount = doc.internal.getNumberOfPages();
-                    const currentPage = doc.internal.getCurrentPageInfo().pageNumber;
-                    doc.setFontSize(8);
-                    doc.setTextColor(150, 150, 150);
-                    doc.text(
-                        `Page ${currentPage} of ${pageCount}`,
-                        pageWidth - 14,
-                        doc.internal.pageSize.getHeight() - 8,
-                        { align: 'right' }
-                    );
-                    doc.text(
-                        'Confidential - For internal administrative use only',
-                        14,
-                        doc.internal.pageSize.getHeight() - 8
-                    );
-                }
             });
+
+            // Stamp accurate "Page X of N" footer across all generated pages
+            const totalPages = doc.internal.getNumberOfPages();
+            for (let p = 1; p <= totalPages; p++) {
+                doc.setPage(p);
+                doc.setFontSize(8);
+                doc.setTextColor(150, 150, 150);
+                doc.text(
+                    `Page ${p} of ${totalPages}`,
+                    pageWidth - 14,
+                    doc.internal.pageSize.getHeight() - 8,
+                    { align: 'right' }
+                );
+                doc.text(
+                    'Confidential - For internal administrative use only',
+                    14,
+                    doc.internal.pageSize.getHeight() - 8
+                );
+            }
 
             const fileDate = new Date().toISOString().split('T')[0];
             const fileStatusPart = statusFilter === 'all' ? 'all' : statusFilter;
             doc.save(`alumni-members-${fileStatusPart}-${fileDate}.pdf`);
         } catch (err) {
             console.error('Error generating PDF:', err);
-            alert('Failed to generate PDF: ' + err.message);
+            toast.error('Failed to generate PDF: ' + err.message);
         } finally {
             setGeneratingPdf(false);
         }
     };
 
-    const activeYearsNum = customYearsInput ? parseInt(customYearsInput, 10) : parseInt(subscriptionYears, 10);
-    const calcIssueDate = new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    const rawYearsNum = customYearsInput ? parseInt(customYearsInput, 10) : parseInt(subscriptionYears, 10);
+    const activeYearsNum = !Number.isNaN(rawYearsNum) && rawYearsNum >= 1 ? rawYearsNum : 1;
+    const calcIssueDate = (
+        cardModalMember?.card_issued_at ? new Date(cardModalMember.card_issued_at) : new Date()
+    ).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
     const calcExpiryDate = (() => {
         if (cardModalMember?.card_expires_at && !customYearsInput && cardModalMember.card_subscription_years === subscriptionYears) {
             return new Date(cardModalMember.card_expires_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
         }
         const d = new Date();
-        d.setFullYear(d.getFullYear() + (isNaN(activeYearsNum) ? 1 : activeYearsNum));
+        d.setFullYear(d.getFullYear() + activeYearsNum);
         return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
     })();
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-8 font-sans selection:bg-emerald-500 selection:text-white">
-            <div className="max-w-7xl mx-auto space-y-6">
+        <AdminLayout title="Manage Members">
+            <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
 
                 {/* Top Header Navigation */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-6">
-                    <div className="flex items-center gap-4">
-                        <Link
-                            to="/admin/dashboard"
-                            className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-                        >
-                            <ArrowLeft size={18} />
-                        </Link>
-                        <div>
-                            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                                Manage Alumni Members
-                            </h1>
-                            <p className="text-xs text-slate-400 mt-0.5">
-                                View, approve registrations, verify profile edits, and issue or deactivate digital ID cards.
-                            </p>
-                        </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
+                    <div>
+                        <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight flex items-center gap-2.5">
+                            <Users size={22} className="text-emerald-400 shrink-0" />
+                            <span>Manage Alumni Members &amp; ID Cards</span>
+                        </h1>
+                        <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                            View, approve registrations, verify profile edits, and issue or deactivate digital ID cards.
+                        </p>
                     </div>
 
                     <button
@@ -770,7 +808,9 @@ export default function ManageMembers() {
                                                     <td className="py-4 px-4">
                                                         <span className={`inline-flex items-center gap-1.5 text-[10px] font-semibold px-2.5 py-1 rounded-full border ${member.approval_status === 'approved'
                                                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                                                            : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                                            : member.approval_status === 'rejected'
+                                                                ? 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+                                                                : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
                                                             }`}>
                                                             <span className="capitalize">{member.approval_status || 'Pending'}</span>
                                                         </span>
@@ -778,6 +818,28 @@ export default function ManageMembers() {
 
                                                     <td className="py-4 px-6 text-right">
                                                         <div className="flex items-center justify-end gap-1.5">
+                                                            {member.approval_status !== 'approved' && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleApprove(member.id)}
+                                                                    className="p-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-600 hover:text-white transition-colors"
+                                                                    title="Approve Member"
+                                                                    aria-label="Approve Member"
+                                                                >
+                                                                    <Check size={14} />
+                                                                </button>
+                                                            )}
+                                                            {member.approval_status === 'pending' && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleReject(member.id)}
+                                                                    className="p-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 hover:bg-rose-600 hover:text-white transition-colors"
+                                                                    title="Reject Member"
+                                                                    aria-label="Reject Member"
+                                                                >
+                                                                    <X size={14} />
+                                                                </button>
+                                                            )}
                                                             {member.pending_edits && (
                                                                 <button
                                                                     onClick={() => setPendingEditsMember(member)}
@@ -832,8 +894,14 @@ export default function ManageMembers() {
 
             {/* 1. OFFICIAL MEMBERSHIP CARD MODAL (WITH BARCODE & CUSTOM YEARS) */}
             {cardModalMember && (
-                <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
-                    <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 max-w-xl w-full space-y-5 shadow-2xl relative animate-in fade-in">
+                <div
+                    className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4"
+                    onClick={() => setCardModalMember(null)}
+                >
+                    <div
+                        className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-8 max-w-xl w-full max-h-[92vh] overflow-y-auto space-y-5 shadow-2xl relative animate-in fade-in"
+                        onClick={(e) => e.stopPropagation()}
+                    >
                         <div className="flex justify-between items-center border-b border-slate-800 pb-3">
                             <h3 className="text-base font-bold text-white flex items-center gap-2">
                                 <CreditCard size={18} className="text-emerald-400" />
@@ -902,7 +970,9 @@ export default function ManageMembers() {
                                 </div>
                                 <span className={`px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider border ${cardModalMember.card_status === 'issued'
                                     ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                                    : 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                                    : cardModalMember.card_status === 'deactivated'
+                                        ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
+                                        : 'bg-amber-500/20 text-amber-400 border-amber-500/40'
                                     }`}>
                                     {cardModalMember.card_status || 'Pending'}
                                 </span>
@@ -915,7 +985,7 @@ export default function ManageMembers() {
                                 Select or Enter Subscription Duration:
                             </label>
 
-                            <div className="grid grid-cols-4 gap-2">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                                 {[1, 2, 3, 5].map((years) => (
                                     <button
                                         key={years}
@@ -980,8 +1050,14 @@ export default function ManageMembers() {
 
             {/* 2. REVIEW PENDING EDITS MODAL */}
             {pendingEditsMember && (
-                <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl">
+                <div
+                    className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
+                    onClick={() => setPendingEditsMember(null)}
+                >
+                    <div
+                        className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 max-w-md w-full max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl"
+                        onClick={(e) => e.stopPropagation()}
+                    >
                         <div className="flex justify-between items-center border-b border-slate-800 pb-3">
                             <h3 className="text-base font-bold text-white flex items-center gap-2">
                                 <AlertCircle size={18} className="text-amber-400" />
@@ -995,12 +1071,26 @@ export default function ManageMembers() {
                         <div className="space-y-3 text-xs">
                             <p className="text-slate-400 font-medium">Requested Changes by <strong className="text-white">{pendingEditsMember.full_name}</strong>:</p>
 
+                            {pendingEditsMember.pending_edits?.profile_image_url && (
+                                <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-950 border border-slate-800">
+                                    <img
+                                        src={pendingEditsMember.pending_edits.profile_image_url}
+                                        alt="New avatar"
+                                        className="w-12 h-12 rounded-full object-cover border border-emerald-500/40"
+                                    />
+                                    <span className="text-slate-300 font-medium">Updated Profile Photo</span>
+                                </div>
+                            )}
+
                             <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                                <div className="flex justify-between"><span className="text-slate-500">Full Name:</span> <span className="text-white">{pendingEditsMember.pending_edits.full_name}</span></div>
-                                <div className="flex justify-between"><span className="text-slate-500">Phone:</span> <span className="text-white">{pendingEditsMember.pending_edits.phone}</span></div>
-                                <div className="flex justify-between"><span className="text-slate-500">Batch Year:</span> <span className="text-white">{pendingEditsMember.pending_edits.batch_year}</span></div>
-                                <div className="flex justify-between"><span className="text-slate-500">Occupation:</span> <span className="text-white">{pendingEditsMember.pending_edits.occupation}</span></div>
-                                <div className="flex justify-between"><span className="text-slate-500">Country:</span> <span className="text-white">{pendingEditsMember.pending_edits.country}</span></div>
+                                <div className="flex justify-between gap-3"><span className="text-slate-500 shrink-0">Full Name:</span> <span className="text-white text-right break-words">{pendingEditsMember.pending_edits.full_name}</span></div>
+                                <div className="flex justify-between gap-3"><span className="text-slate-500 shrink-0">Phone:</span> <span className="text-white text-right break-words">{pendingEditsMember.pending_edits.phone || '—'}</span></div>
+                                <div className="flex justify-between gap-3"><span className="text-slate-500 shrink-0">Batch Year:</span> <span className="text-white text-right">{pendingEditsMember.pending_edits.batch_year || '—'}</span></div>
+                                <div className="flex justify-between gap-3"><span className="text-slate-500 shrink-0">Occupation:</span> <span className="text-white text-right break-words">{pendingEditsMember.pending_edits.occupation || '—'}</span></div>
+                                <div className="flex justify-between gap-3"><span className="text-slate-500 shrink-0">Company:</span> <span className="text-white text-right break-words">{pendingEditsMember.pending_edits.company_name || '—'}</span></div>
+                                <div className="flex justify-between gap-3"><span className="text-slate-500 shrink-0">Country:</span> <span className="text-white text-right break-words">{pendingEditsMember.pending_edits.country || '—'}</span></div>
+                                <div className="flex justify-between gap-3"><span className="text-slate-500 shrink-0">District:</span> <span className="text-white text-right break-words">{pendingEditsMember.pending_edits.district || '—'}</span></div>
+                                <div className="flex justify-between gap-3"><span className="text-slate-500 shrink-0">Address:</span> <span className="text-white text-right break-words">{pendingEditsMember.pending_edits.address || '—'}</span></div>
                             </div>
 
                             <div className="flex gap-3 pt-2">
@@ -1025,8 +1115,14 @@ export default function ManageMembers() {
 
             {/* 3. VIEW PROFILE DETAILS MODAL */}
             {viewMember && (
-                <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-5 shadow-2xl relative">
+                <div
+                    className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
+                    onClick={() => setViewMember(null)}
+                >
+                    <div
+                        className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 max-w-md w-full max-h-[90vh] overflow-y-auto space-y-5 shadow-2xl relative"
+                        onClick={(e) => e.stopPropagation()}
+                    >
                         <div className="flex justify-between items-center border-b border-slate-800 pb-3">
                             <h3 className="text-base font-bold text-white">Member Profile Details</h3>
                             <button onClick={() => setViewMember(null)} className="text-slate-400 hover:text-white">
@@ -1044,18 +1140,19 @@ export default function ManageMembers() {
                                     </span>
                                 )}
                             </div>
-                            <div>
-                                <h4 className="text-lg font-bold text-white">{viewMember.full_name}</h4>
+                            <div className="min-w-0">
+                                <h4 className="text-lg font-bold text-white truncate">{viewMember.full_name}</h4>
                                 <p className="text-xs text-emerald-400 font-medium">Batch {viewMember.batch_year || 'N/A'}</p>
                                 <p className="text-[11px] text-slate-400 font-mono mt-0.5">Auto ID: {getFormattedMemberId(viewMember)}</p>
                             </div>
                         </div>
 
                         <div className="space-y-3 pt-2 text-xs divide-y divide-slate-800/80">
-                            <div className="pt-2 flex justify-between"><span className="text-slate-400">Email:</span> <span className="text-white font-mono">{viewMember.email}</span></div>
-                            <div className="pt-2 flex justify-between"><span className="text-slate-400">Phone:</span> <span className="text-white">{viewMember.phone || 'N/A'}</span></div>
-                            <div className="pt-2 flex justify-between"><span className="text-slate-400">Occupation:</span> <span className="text-white">{viewMember.occupation || 'N/A'}</span></div>
-                            <div className="pt-2 flex justify-between"><span className="text-slate-400">Country:</span> <span className="text-white">{viewMember.country || 'Sri Lanka'}</span></div>
+                            <div className="pt-2 flex justify-between gap-3"><span className="text-slate-400 shrink-0">Email:</span> <span className="text-white font-mono text-right break-all">{viewMember.email}</span></div>
+                            <div className="pt-2 flex justify-between gap-3"><span className="text-slate-400 shrink-0">Phone:</span> <span className="text-white text-right">{viewMember.phone || 'N/A'}</span></div>
+                            <div className="pt-2 flex justify-between gap-3"><span className="text-slate-400 shrink-0">Occupation:</span> <span className="text-white text-right break-words">{viewMember.occupation || 'N/A'}</span></div>
+                            <div className="pt-2 flex justify-between gap-3"><span className="text-slate-400 shrink-0">Country:</span> <span className="text-white text-right">{viewMember.country || 'Not provided'}</span></div>
+                            <div className="pt-2 flex justify-between gap-3"><span className="text-slate-400 shrink-0">District:</span> <span className="text-white text-right">{viewMember.district || 'Not provided'}</span></div>
                             <div className="pt-2 flex justify-between items-start">
                                 <span className="text-slate-400">Index / Student ID:</span>
                                 <span className="text-white text-right">
@@ -1102,7 +1199,7 @@ export default function ManageMembers() {
                                 />
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block font-medium text-slate-300 mb-1">Phone</label>
                                     <input
@@ -1125,7 +1222,7 @@ export default function ManageMembers() {
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block font-medium text-slate-300 mb-1">Occupation</label>
                                     <input
@@ -1148,15 +1245,31 @@ export default function ManageMembers() {
                                 </div>
                             </div>
 
-                            <div>
-                                <label className="block font-medium text-slate-300 mb-1">Country</label>
-                                <input
-                                    type="text"
-                                    name="country"
-                                    value={editFormData.country}
-                                    onChange={handleEditFormChange}
-                                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
-                                />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block font-medium text-slate-300 mb-1">Country</label>
+                                    <input
+                                        type="text"
+                                        name="country"
+                                        value={editFormData.country}
+                                        onChange={handleEditFormChange}
+                                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block font-medium text-slate-300 mb-1">District (Sri Lanka)</label>
+                                    <select
+                                        name="district"
+                                        value={editFormData.district || ''}
+                                        onChange={handleEditFormChange}
+                                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500 cursor-pointer"
+                                    >
+                                        <option value="" className="bg-slate-900">Select district...</option>
+                                        {SRI_LANKA_DISTRICTS.map((d) => (
+                                            <option key={d} value={d} className="bg-slate-900">{d}</option>
+                                        ))}
+                                    </select>
+                                </div>
                             </div>
 
                             <div>
@@ -1205,6 +1318,6 @@ export default function ManageMembers() {
                     </div>
                 </div>
             )}
-        </div>
+        </AdminLayout>
     );
 }
