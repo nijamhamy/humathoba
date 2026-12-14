@@ -29,6 +29,8 @@ import autoTable from 'jspdf-autotable';
 import AdminLayout from '../../components/layout/AdminLayout';
 import { useToast } from '../../components/ui/ToastProvider';
 import { SRI_LANKA_DISTRICTS } from '../../data/countries';
+import CountrySelect from '../../components/ui/CountrySelect';
+import logoImg from '../../assets/logo.png';
 
 export default function ManageMembers() {
     const { toast, confirm } = useToast();
@@ -36,6 +38,7 @@ export default function ManageMembers() {
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState('all');
+    const [cardStatusFilter, setCardStatusFilter] = useState('all');
     const [occupationFilter, setOccupationFilter] = useState('all');
     const [batchYearFilter, setBatchYearFilter] = useState('all');
     const [countryFilter, setCountryFilter] = useState('all');
@@ -171,7 +174,7 @@ export default function ManageMembers() {
             setPendingEditsMember(null);
             fetchMembers();
         } catch (err) {
-            alert('Failed to approve edits: ' + err.message);
+            toast.error('Failed to approve edits: ' + err.message);
         } finally {
             setUpdating(false);
         }
@@ -401,6 +404,7 @@ export default function ManageMembers() {
     const hasActiveFilters =
         searchTerm !== '' ||
         statusFilter !== 'all' ||
+        cardStatusFilter !== 'all' ||
         occupationFilter !== 'all' ||
         batchYearFilter !== 'all' ||
         countryFilter !== 'all';
@@ -408,28 +412,52 @@ export default function ManageMembers() {
     const handleClearFilters = () => {
         setSearchTerm('');
         setStatusFilter('all');
+        setCardStatusFilter('all');
         setOccupationFilter('all');
         setBatchYearFilter('all');
         setCountryFilter('all');
     };
 
+    const summaryStats = useMemo(() => {
+        let approved = 0;
+        let pending = 0;
+        let activeCards = 0;
+        let cardRequests = 0;
+        members.forEach((m) => {
+            if (m.approval_status === 'approved') approved += 1;
+            else if (!m.approval_status || m.approval_status === 'pending') pending += 1;
+            if (m.card_status === 'issued') activeCards += 1;
+            else if (m.card_status === 'requested') cardRequests += 1;
+        });
+        return { total: members.length, approved, pending, activeCards, cardRequests };
+    }, [members]);
+
     const filteredMembers = members.filter((member) => {
         const search = searchTerm.toLowerCase().trim();
         const matchesSearch =
+            !search ||
             member.full_name?.toLowerCase().includes(search) ||
             member.email?.toLowerCase().includes(search) ||
             member.phone?.toLowerCase().includes(search) ||
             member.occupation?.toLowerCase().includes(search) ||
             member.country?.toLowerCase().includes(search) ||
-            getFormattedMemberId(member).toLowerCase().includes(search) || // search by Auto ID (HAMI-OBA-01...)
+            member.district?.toLowerCase().includes(search) ||
+            getFormattedMemberId(member).toLowerCase().includes(search) ||
             member.member_code?.toLowerCase().includes(search) ||
             member.index_number?.toLowerCase().includes(search);
 
         const matchesStatus =
             statusFilter === 'all' || member.approval_status === statusFilter;
 
+        const matchesCardStatus =
+            cardStatusFilter === 'all' ||
+            (cardStatusFilter === 'not_issued'
+                ? !member.card_status || member.card_status === 'not_issued'
+                : member.card_status === cardStatusFilter);
+
         const matchesOccupation =
-            occupationFilter === 'all' || member.occupation?.trim().toLowerCase() === occupationFilter.trim().toLowerCase();
+            occupationFilter === 'all' ||
+            member.occupation?.trim().toLowerCase() === occupationFilter.trim().toLowerCase();
 
         const matchesBatchYear =
             batchYearFilter === 'all' || String(member.batch_year) === String(batchYearFilter);
@@ -437,140 +465,271 @@ export default function ManageMembers() {
         const matchesCountry =
             countryFilter === 'all' || member.country === countryFilter;
 
-        return matchesSearch && matchesStatus && matchesOccupation && matchesBatchYear && matchesCountry;
+        return (
+            matchesSearch &&
+            matchesStatus &&
+            matchesCardStatus &&
+            matchesOccupation &&
+            matchesBatchYear &&
+            matchesCountry
+        );
     });
 
     // ---------------------------------------------------------------------
-    // PDF EXPORT (A4, data only — no member photos)
-    // Exports whatever is currently visible in the table (all active
-    // filters applied), so admins can filter first then download.
+    // STRUCTURED PDF EXPORT (A4 Landscape, Serial Numbered, Print-Ready)
+    // Exports whatever is currently visible in the filtered list.
     // ---------------------------------------------------------------------
     const handleDownloadPdf = () => {
         if (filteredMembers.length === 0) {
-            alert('No members match the current filter to export.');
+            toast.warning('No members match the current filter to export.');
             return;
         }
 
         setGeneratingPdf(true);
         try {
             const doc = new jsPDF({
-                orientation: 'landscape', // wider layout fits all columns on A4
+                orientation: 'landscape',
                 unit: 'mm',
-                format: 'a4'
+                format: 'a4',
             });
 
-            const pageWidth = doc.internal.pageSize.getWidth();
-            const generatedOn = new Date().toLocaleString(undefined, {
-                year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+            const pageWidth = doc.internal.pageSize.getWidth(); // 297mm
+            const pageHeight = doc.internal.pageSize.getHeight(); // 210mm
+            const marginX = 10;
+            const usableWidth = pageWidth - marginX * 2; // 277mm
+
+            const generatedOn = new Date().toLocaleString('en-US', {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
             });
 
-            // ---- Header ----
+            // ---- 1. Branded Header Banner ----
+            doc.setFillColor(6, 78, 59); // deep emerald-900
+            doc.rect(0, 0, pageWidth, 24, 'F');
+            doc.setFillColor(245, 158, 11); // gold accent rule
+            doc.rect(0, 24, pageWidth, 1.2, 'F');
+
             doc.setFont('helvetica', 'bold');
             doc.setFontSize(14);
-            doc.setTextColor(20, 20, 20);
-            doc.text('Majlisul Hamiyyeen - Al Hamiya College OBA', 14, 14);
+            doc.setTextColor(255, 255, 255);
+            doc.text('MAJLISUL HAMIYYEEN — AL HAMIYA ARABIC COLLEGE OBA', marginX, 11);
 
-            doc.setFontSize(11);
             doc.setFont('helvetica', 'normal');
-            doc.text('Alumni Members Report', 14, 21);
+            doc.setFontSize(9.5);
+            doc.setTextColor(167, 243, 208); // emerald-200
+            doc.text('Official Alumni Members & Digital ID Card Directory Report', marginX, 18);
 
-            // Build a summary line of every active filter
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(9);
+            doc.setTextColor(255, 255, 255);
+            doc.text(`Total Listed: ${filteredMembers.length}`, pageWidth - marginX, 11, { align: 'right' });
+
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(8);
+            doc.setTextColor(209, 250, 229);
+            doc.text(`Generated: ${generatedOn}`, pageWidth - marginX, 18, { align: 'right' });
+
+            // ---- 2. Structured Summary Strip ----
+            const filteredApproved = filteredMembers.filter((m) => m.approval_status === 'approved').length;
+            const filteredActiveCards = filteredMembers.filter((m) => m.card_status === 'issued').length;
+            const filteredCardRequests = filteredMembers.filter((m) => m.card_status === 'requested').length;
+            const filteredPending = filteredMembers.filter(
+                (m) => !m.approval_status || m.approval_status === 'pending'
+            ).length;
+
+            const summaryItems = [
+                { label: 'TOTAL RECORDS', value: String(filteredMembers.length), color: [15, 23, 42] },
+                { label: 'APPROVED MEMBERS', value: String(filteredApproved), color: [5, 150, 105] },
+                { label: 'ACTIVE ID CARDS', value: String(filteredActiveCards), color: [13, 148, 136] },
+                {
+                    label: 'PENDING / CARD REQUESTS',
+                    value: `${filteredPending} / ${filteredCardRequests}`,
+                    color: [217, 119, 6],
+                },
+            ];
+
+            const boxGap = 4;
+            const boxW = (usableWidth - boxGap * (summaryItems.length - 1)) / summaryItems.length;
+            const boxY = 28;
+            const boxH = 12;
+
+            summaryItems.forEach((item, idx) => {
+                const x = marginX + idx * (boxW + boxGap);
+                doc.setFillColor(248, 250, 252);
+                doc.setDrawColor(226, 232, 240);
+                doc.setLineWidth(0.25);
+                doc.roundedRect(x, boxY, boxW, boxH, 1.5, 1.5, 'FD');
+
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(6.5);
+                doc.setTextColor(100, 116, 139);
+                doc.text(item.label, x + 3, boxY + 4.5);
+
+                doc.setFont('helvetica', 'bold');
+                doc.setFontSize(10.5);
+                doc.setTextColor(...item.color);
+                doc.text(item.value, x + 3, boxY + 9.8);
+            });
+
+            // ---- 3. Active Filters Bar ----
             const activeFilterParts = [];
-            activeFilterParts.push(`Status: ${statusFilter === 'all' ? 'All' : statusFilter.charAt(0).toUpperCase() + statusFilter.slice(1)}`);
+            activeFilterParts.push(
+                `Status: ${statusFilter === 'all' ? 'All' : statusFilter.charAt(0).toUpperCase() + statusFilter.slice(1)}`
+            );
+            if (cardStatusFilter !== 'all') {
+                const labelMap = {
+                    issued: 'Active Card',
+                    requested: 'Card Requested',
+                    deactivated: 'Deactivated',
+                    not_issued: 'Not Issued',
+                };
+                activeFilterParts.push(`ID Card: ${labelMap[cardStatusFilter] || cardStatusFilter}`);
+            }
             if (occupationFilter !== 'all') activeFilterParts.push(`Occupation: ${occupationFilter}`);
             if (batchYearFilter !== 'all') activeFilterParts.push(`Batch: ${batchYearFilter}`);
             if (countryFilter !== 'all') activeFilterParts.push(`Country: ${countryFilter}`);
             if (searchTerm) activeFilterParts.push(`Search: "${searchTerm}"`);
 
-            doc.setFontSize(9);
-            doc.setTextColor(100, 100, 100);
-            const filterLine = activeFilterParts.join('   |   ');
-            doc.text(filterLine, 14, 27);
+            doc.setFillColor(236, 253, 245);
+            doc.setDrawColor(167, 243, 208);
+            doc.roundedRect(marginX, 42.5, usableWidth, 6.5, 1.2, 1.2, 'FD');
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(7.5);
+            doc.setTextColor(6, 95, 70);
+            doc.text(`Applied Filters:  ${activeFilterParts.join('   |   ')}`, marginX + 3, 46.8);
 
-            doc.text(`Generated on: ${generatedOn}`, pageWidth - 14, 14, { align: 'right' });
-            doc.text(`Total Records: ${filteredMembers.length}`, pageWidth - 14, 19, { align: 'right' });
-
-            // ---- Table (text data only, no images) ----
+            // ---- 4. Structured Table with Serial Number (S.No) ----
             const tableColumns = [
-                'Auto ID',
+                'S.No',
+                'Member ID',
                 'Full Name',
                 'Email',
                 'Phone',
                 'Batch',
                 'Occupation',
-                'Country',
-                'Card Status',
-                'Approval Status'
+                'Location',
+                'ID Card',
+                'Status',
             ];
 
-            const tableRows = filteredMembers.map((member) => ([
-                getFormattedMemberId(member),
-                member.full_name || 'N/A',
-                member.email || 'N/A',
-                member.phone || 'N/A',
-                member.batch_year || 'N/A',
-                member.occupation || 'N/A',
-                member.country || 'Sri Lanka',
-                member.card_status
-                    ? member.card_status.charAt(0).toUpperCase() + member.card_status.slice(1)
-                    : 'Not Issued',
-                member.approval_status
-                    ? member.approval_status.charAt(0).toUpperCase() + member.approval_status.slice(1)
-                    : 'Pending'
-            ]));
+            const formatCardLabel = (status) => {
+                if (status === 'issued') return 'Active';
+                if (status === 'requested') return 'Requested';
+                if (status === 'deactivated') return 'Deactivated';
+                return 'Not Issued';
+            };
+
+            const tableRows = filteredMembers.map((member, index) => {
+                const location = member.district
+                    ? `${member.country || 'Sri Lanka'} (${member.district})`
+                    : member.country || 'Sri Lanka';
+                return [
+                    String(index + 1),
+                    getFormattedMemberId(member),
+                    member.full_name || 'N/A',
+                    member.email || 'N/A',
+                    member.phone || 'N/A',
+                    member.batch_year ? String(member.batch_year) : '—',
+                    member.occupation || '—',
+                    location,
+                    formatCardLabel(member.card_status),
+                    member.approval_status
+                        ? member.approval_status.charAt(0).toUpperCase() + member.approval_status.slice(1)
+                        : 'Pending',
+                ];
+            });
 
             autoTable(doc, {
                 head: [tableColumns],
                 body: tableRows,
-                startY: 32,
+                startY: 51.5,
+                showHead: 'everyPage',
                 theme: 'grid',
                 styles: {
-                    fontSize: 8,
-                    cellPadding: 2.5,
-                    textColor: [30, 30, 30],
-                    lineColor: [220, 220, 220],
-                    lineWidth: 0.1
+                    font: 'helvetica',
+                    fontSize: 7.5,
+                    cellPadding: { top: 2.3, right: 2, bottom: 2.3, left: 2 },
+                    textColor: [30, 41, 59],
+                    lineColor: [203, 213, 225],
+                    lineWidth: 0.15,
+                    overflow: 'linebreak',
+                    valign: 'middle',
                 },
                 headStyles: {
-                    fillColor: [6, 78, 59], // emerald-900
+                    fillColor: [6, 78, 59],
                     textColor: [255, 255, 255],
                     fontStyle: 'bold',
-                    fontSize: 8.5
+                    fontSize: 8,
+                    halign: 'left',
+                    cellPadding: { top: 2.8, right: 2, bottom: 2.8, left: 2 },
                 },
                 alternateRowStyles: {
-                    fillColor: [245, 250, 248]
+                    fillColor: [248, 250, 252],
                 },
+                // Total = 11+26+42+48+26+14+32+32+23+23 = 277mm (exact A4 landscape fit)
                 columnStyles: {
-                    0: { cellWidth: 24 },  // Auto ID
-                    4: { cellWidth: 16, halign: 'center' }, // Batch
-                    7: { cellWidth: 24 },  // Card Status
-                    8: { cellWidth: 26 }   // Approval Status
+                    0: { cellWidth: 11, halign: 'center', fontStyle: 'bold' }, // S.No
+                    1: { cellWidth: 26, fontStyle: 'bold', textColor: [6, 95, 70] }, // Member ID
+                    2: { cellWidth: 42, fontStyle: 'bold' }, // Full Name
+                    3: { cellWidth: 48 }, // Email
+                    4: { cellWidth: 26 }, // Phone
+                    5: { cellWidth: 14, halign: 'center' }, // Batch
+                    6: { cellWidth: 32 }, // Occupation
+                    7: { cellWidth: 32 }, // Location
+                    8: { cellWidth: 23, halign: 'center', fontStyle: 'bold' }, // ID Card
+                    9: { cellWidth: 23, halign: 'center', fontStyle: 'bold' }, // Status
                 },
-                margin: { left: 14, right: 14 },
+                didParseCell: (data) => {
+                    if (data.section === 'head' && (data.column.index === 0 || data.column.index === 5 || data.column.index === 8 || data.column.index === 9)) {
+                        data.cell.styles.halign = 'center';
+                    }
+                    if (data.section === 'body') {
+                        const val = String(data.cell.raw || '');
+                        if (data.column.index === 8) {
+                            if (val === 'Active') data.cell.styles.textColor = [5, 150, 105];
+                            else if (val === 'Requested') data.cell.styles.textColor = [217, 119, 6];
+                            else if (val === 'Deactivated') data.cell.styles.textColor = [225, 29, 72];
+                            else data.cell.styles.textColor = [100, 116, 139];
+                        }
+                        if (data.column.index === 9) {
+                            if (val === 'Approved') data.cell.styles.textColor = [5, 150, 105];
+                            else if (val === 'Rejected') data.cell.styles.textColor = [225, 29, 72];
+                            else data.cell.styles.textColor = [217, 119, 6];
+                        }
+                    }
+                },
+                margin: { left: marginX, right: marginX, bottom: 14 },
             });
 
-            // Stamp accurate "Page X of N" footer across all generated pages
+            // ---- 5. Footer on Every Page ----
             const totalPages = doc.internal.getNumberOfPages();
             for (let p = 1; p <= totalPages; p++) {
                 doc.setPage(p);
-                doc.setFontSize(8);
-                doc.setTextColor(150, 150, 150);
+                doc.setDrawColor(226, 232, 240);
+                doc.setLineWidth(0.25);
+                doc.line(marginX, pageHeight - 11, pageWidth - marginX, pageHeight - 11);
+
+                doc.setFont('helvetica', 'normal');
+                doc.setFontSize(7.5);
+                doc.setTextColor(100, 116, 139);
                 doc.text(
-                    `Page ${p} of ${totalPages}`,
-                    pageWidth - 14,
-                    doc.internal.pageSize.getHeight() - 8,
-                    { align: 'right' }
+                    'Majlisul Hamiyyeen OBA — Confidential Administrative Report (Rest House Road, Kalmunai 32300)',
+                    marginX,
+                    pageHeight - 6.5
                 );
-                doc.text(
-                    'Confidential - For internal administrative use only',
-                    14,
-                    doc.internal.pageSize.getHeight() - 8
-                );
+                doc.setFont('helvetica', 'bold');
+                doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 6.5, {
+                    align: 'right',
+                });
             }
 
             const fileDate = new Date().toISOString().split('T')[0];
             const fileStatusPart = statusFilter === 'all' ? 'all' : statusFilter;
-            doc.save(`alumni-members-${fileStatusPart}-${fileDate}.pdf`);
+            doc.save(`majlisul-hamiyyeen-members-${fileStatusPart}-${fileDate}.pdf`);
+            toast.success(`Structured PDF exported (${filteredMembers.length} members).`);
         } catch (err) {
             console.error('Error generating PDF:', err);
             toast.error('Failed to generate PDF: ' + err.message);
@@ -620,128 +779,257 @@ export default function ManageMembers() {
                     </button>
                 </div>
 
-                {/* Filter and Search Bar */}
-                <div className="flex flex-col gap-4 bg-slate-900/60 p-4 rounded-2xl border border-slate-800 backdrop-blur-md">
-                    <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-                        <div className="relative w-full lg:w-72">
-                            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                {/* Quick Summary Stats */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setStatusFilter('all');
+                            setCardStatusFilter('all');
+                        }}
+                        className={`text-left p-3 sm:p-3.5 rounded-2xl border transition-all ${statusFilter === 'all' && cardStatusFilter === 'all'
+                            ? 'bg-emerald-500/10 border-emerald-500/40'
+                            : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
+                            }`}
+                    >
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Members</p>
+                        <p className="text-lg sm:text-xl font-black text-white mt-0.5">{summaryStats.total}</p>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setStatusFilter('approved');
+                            setCardStatusFilter('all');
+                        }}
+                        className={`text-left p-3 sm:p-3.5 rounded-2xl border transition-all ${statusFilter === 'approved' && cardStatusFilter === 'all'
+                            ? 'bg-emerald-500/15 border-emerald-500/40'
+                            : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
+                            }`}
+                    >
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">Approved</p>
+                        <p className="text-lg sm:text-xl font-black text-white mt-0.5">{summaryStats.approved}</p>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setStatusFilter('pending');
+                            setCardStatusFilter('all');
+                        }}
+                        className={`text-left p-3 sm:p-3.5 rounded-2xl border transition-all ${statusFilter === 'pending' && cardStatusFilter === 'all'
+                            ? 'bg-amber-500/15 border-amber-500/40'
+                            : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
+                            }`}
+                    >
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Pending Approval</p>
+                        <p className="text-lg sm:text-xl font-black text-white mt-0.5">{summaryStats.pending}</p>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setStatusFilter('all');
+                            setCardStatusFilter('issued');
+                        }}
+                        className={`text-left p-3 sm:p-3.5 rounded-2xl border transition-all ${cardStatusFilter === 'issued'
+                            ? 'bg-teal-500/15 border-teal-500/40'
+                            : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
+                            }`}
+                    >
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-teal-400">Active ID Cards</p>
+                        <p className="text-lg sm:text-xl font-black text-white mt-0.5">{summaryStats.activeCards}</p>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setStatusFilter('all');
+                            setCardStatusFilter('requested');
+                        }}
+                        className={`col-span-2 sm:col-span-1 text-left p-3 sm:p-3.5 rounded-2xl border transition-all ${cardStatusFilter === 'requested'
+                            ? 'bg-amber-500/20 border-amber-500/50'
+                            : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
+                            }`}
+                    >
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-amber-300">Card Requests</p>
+                        <p className="text-lg sm:text-xl font-black text-white mt-0.5">{summaryStats.cardRequests}</p>
+                    </button>
+                </div>
+
+                {/* Responsive Filter and Search Bar */}
+                <div className="bg-slate-900/60 p-3.5 sm:p-4 rounded-2xl border border-slate-800 backdrop-blur-md space-y-3">
+                    {/* Top Row: Search + Count + Clear */}
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                        <div className="relative flex-1 min-w-0">
+                            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
                             <input
                                 type="text"
                                 value={searchTerm}
                                 onChange={(e) => setSearchTerm(e.target.value)}
-                                placeholder="Search by name, email, phone, ID..."
-                                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-emerald-500 transition-colors"
+                                placeholder="Search by name, email, phone, ID, district..."
+                                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-9 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
                             />
+                            {searchTerm && (
+                                <button
+                                    type="button"
+                                    onClick={() => setSearchTerm('')}
+                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
+                                    aria-label="Clear search"
+                                >
+                                    <X size={14} />
+                                </button>
+                            )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2 flex-1">
-                            {/* Status Filter */}
-                            <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-400">
-                                <Filter size={14} className="text-slate-500" />
-                                <select
-                                    value={statusFilter}
-                                    onChange={(e) => setStatusFilter(e.target.value)}
-                                    className="bg-transparent text-white focus:outline-none font-medium cursor-pointer"
-                                >
-                                    <option value="all" className="bg-slate-900">All Status</option>
-                                    <option value="approved" className="bg-slate-900">Approved</option>
-                                    <option value="pending" className="bg-slate-900">Pending</option>
-                                    <option value="rejected" className="bg-slate-900">Rejected</option>
-                                </select>
-                            </div>
-
-                            {/* Occupation / Job Filter */}
-                            <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-400">
-                                <Briefcase size={14} className="text-slate-500" />
-                                <select
-                                    value={occupationFilter}
-                                    onChange={(e) => setOccupationFilter(e.target.value)}
-                                    className="bg-transparent text-white focus:outline-none font-medium cursor-pointer max-w-[140px]"
-                                >
-                                    <option value="all" className="bg-slate-900">All Occupations</option>
-                                    {uniqueOccupations.map((occ) => (
-                                        <option key={occ} value={occ} className="bg-slate-900">{occ}</option>
-                                    ))}
-                                </select>
-                            </div>
-
-                            {/* Batch Year Filter */}
-                            <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-400">
-                                <Calendar size={14} className="text-slate-500" />
-                                <select
-                                    value={batchYearFilter}
-                                    onChange={(e) => setBatchYearFilter(e.target.value)}
-                                    className="bg-transparent text-white focus:outline-none font-medium cursor-pointer"
-                                >
-                                    <option value="all" className="bg-slate-900">All Batches</option>
-                                    {uniqueBatchYears.map((year) => (
-                                        <option key={year} value={year} className="bg-slate-900">{year}</option>
-                                    ))}
-                                </select>
-                            </div>
-
-                            {/* Country Filter */}
-                            <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-400">
-                                <MapPin size={14} className="text-slate-500" />
-                                <select
-                                    value={countryFilter}
-                                    onChange={(e) => setCountryFilter(e.target.value)}
-                                    className="bg-transparent text-white focus:outline-none font-medium cursor-pointer max-w-[120px]"
-                                >
-                                    <option value="all" className="bg-slate-900">All Countries</option>
-                                    {uniqueCountries.map((c) => (
-                                        <option key={c} value={c} className="bg-slate-900">{c}</option>
-                                    ))}
-                                </select>
+                        <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                            <div className="text-xs text-slate-400 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 whitespace-nowrap">
+                                Showing <span className="text-emerald-400 font-bold">{filteredMembers.length}</span>
+                                <span className="text-slate-600"> / {members.length}</span>
                             </div>
 
                             {hasActiveFilters && (
                                 <button
+                                    type="button"
                                     onClick={handleClearFilters}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold transition-colors"
+                                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold transition-colors whitespace-nowrap"
                                     title="Clear all filters"
                                 >
                                     <RotateCcw size={13} /> Clear
                                 </button>
                             )}
                         </div>
+                    </div>
 
-                        <div className="text-xs text-slate-400 whitespace-nowrap">
-                            Total: <span className="text-emerald-400 font-bold">{filteredMembers.length}</span>
-                            <span className="text-slate-600"> / {members.length}</span>
+                    {/* Responsive Dropdown Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                        {/* Status Filter */}
+                        <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-400 min-w-0">
+                            <Filter size={14} className="text-slate-500 shrink-0" />
+                            <select
+                                value={statusFilter}
+                                onChange={(e) => setStatusFilter(e.target.value)}
+                                className="w-full min-w-0 bg-transparent text-white focus:outline-none font-medium cursor-pointer truncate"
+                            >
+                                <option value="all" className="bg-slate-900">All Status</option>
+                                <option value="approved" className="bg-slate-900">Approved</option>
+                                <option value="pending" className="bg-slate-900">Pending</option>
+                                <option value="rejected" className="bg-slate-900">Rejected</option>
+                            </select>
+                        </div>
+
+                        {/* Card Status Filter */}
+                        <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-400 min-w-0">
+                            <CreditCard size={14} className="text-slate-500 shrink-0" />
+                            <select
+                                value={cardStatusFilter}
+                                onChange={(e) => setCardStatusFilter(e.target.value)}
+                                className="w-full min-w-0 bg-transparent text-white focus:outline-none font-medium cursor-pointer truncate"
+                            >
+                                <option value="all" className="bg-slate-900">All ID Cards</option>
+                                <option value="issued" className="bg-slate-900">Active Card</option>
+                                <option value="requested" className="bg-slate-900">Card Requested</option>
+                                <option value="not_issued" className="bg-slate-900">Not Issued</option>
+                                <option value="deactivated" className="bg-slate-900">Deactivated</option>
+                            </select>
+                        </div>
+
+                        {/* Occupation / Job Filter */}
+                        <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-400 min-w-0">
+                            <Briefcase size={14} className="text-slate-500 shrink-0" />
+                            <select
+                                value={occupationFilter}
+                                onChange={(e) => setOccupationFilter(e.target.value)}
+                                className="w-full min-w-0 bg-transparent text-white focus:outline-none font-medium cursor-pointer truncate"
+                            >
+                                <option value="all" className="bg-slate-900">All Occupations</option>
+                                {uniqueOccupations.map((occ) => (
+                                    <option key={occ} value={occ} className="bg-slate-900">{occ}</option>
+                                ))}
+                            </select>
+                        </div>
+
+                        {/* Batch Year Filter */}
+                        <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-400 min-w-0">
+                            <Calendar size={14} className="text-slate-500 shrink-0" />
+                            <select
+                                value={batchYearFilter}
+                                onChange={(e) => setBatchYearFilter(e.target.value)}
+                                className="w-full min-w-0 bg-transparent text-white focus:outline-none font-medium cursor-pointer truncate"
+                            >
+                                <option value="all" className="bg-slate-900">All Batches</option>
+                                {uniqueBatchYears.map((year) => (
+                                    <option key={year} value={year} className="bg-slate-900">{year}</option>
+                                ))}
+                            </select>
+                        </div>
+
+                        {/* Country Filter */}
+                        <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-400 min-w-0 sm:col-span-2 md:col-span-1">
+                            <MapPin size={14} className="text-slate-500 shrink-0" />
+                            <select
+                                value={countryFilter}
+                                onChange={(e) => setCountryFilter(e.target.value)}
+                                className="w-full min-w-0 bg-transparent text-white focus:outline-none font-medium cursor-pointer truncate"
+                            >
+                                <option value="all" className="bg-slate-900">All Countries</option>
+                                {uniqueCountries.map((c) => (
+                                    <option key={c} value={c} className="bg-slate-900">{c}</option>
+                                ))}
+                            </select>
                         </div>
                     </div>
                 </div>
 
-                {/* Members Table */}
-                <div className="bg-slate-900/80 border border-slate-800 rounded-3xl overflow-hidden backdrop-blur-sm shadow-xl">
+                {/* Members List (Desktop Table + Mobile/Tablet Cards) */}
+                <div className="bg-slate-900/80 border border-slate-800 rounded-2xl sm:rounded-3xl overflow-hidden backdrop-blur-sm shadow-xl">
                     {loading ? (
                         <div className="py-20 flex flex-col items-center justify-center text-slate-500 gap-3">
                             <Loader2 size={32} className="animate-spin text-emerald-500" />
                             <p className="text-xs">Loading members from database...</p>
                         </div>
+                    ) : filteredMembers.length === 0 ? (
+                        <div className="py-14 px-4 text-center text-slate-500 text-xs space-y-2">
+                            <Users size={28} className="mx-auto text-slate-700" />
+                            <p>No members found matching your filters.</p>
+                            {hasActiveFilters && (
+                                <button
+                                    type="button"
+                                    onClick={handleClearFilters}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-600 hover:text-white font-semibold transition-colors"
+                                >
+                                    <RotateCcw size={12} /> Reset Filters
+                                </button>
+                            )}
+                        </div>
                     ) : (
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left text-xs">
-                                <thead>
-                                    <tr className="border-b border-slate-800 text-slate-400 uppercase tracking-wider bg-slate-950/50">
-                                        <th className="py-4 px-4 font-semibold w-14 text-center">Photo</th>
-                                        <th className="py-4 px-6 font-semibold">Member Info</th>
-                                        <th className="py-4 px-4 font-semibold">Auto ID</th>
-                                        <th className="py-4 px-4 font-semibold">Batch</th>
-                                        <th className="py-4 px-4 font-semibold">Card Status</th>
-                                        <th className="py-4 px-4 font-semibold">Status</th>
-                                        <th className="py-4 px-6 font-semibold text-right">Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-800/60">
-                                    {filteredMembers.length > 0 ? (
-                                        filteredMembers.map((member) => {
+                        <>
+                            {/* Desktop Table (lg and up) */}
+                            <div className="hidden lg:block overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                    <thead>
+                                        <tr className="border-b border-slate-800 text-slate-400 uppercase tracking-wider bg-slate-950/50">
+                                            <th className="py-4 px-3 font-semibold w-12 text-center">#</th>
+                                            <th className="py-4 px-3 font-semibold w-14 text-center">Photo</th>
+                                            <th className="py-4 px-4 font-semibold">Member Info</th>
+                                            <th className="py-4 px-4 font-semibold">Auto ID</th>
+                                            <th className="py-4 px-3 font-semibold text-center">Batch</th>
+                                            <th className="py-4 px-4 font-semibold">Card Status</th>
+                                            <th className="py-4 px-4 font-semibold">Status</th>
+                                            <th className="py-4 px-5 font-semibold text-right">Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800/60">
+                                        {filteredMembers.map((member, index) => {
                                             const formattedId = getFormattedMemberId(member);
 
                                             return (
                                                 <tr key={member.id} className="hover:bg-slate-800/30 transition-colors">
-                                                    <td className="py-4 px-4 text-center">
+                                                    <td className="py-4 px-3 text-center font-mono text-slate-500 font-semibold">
+                                                        {index + 1}
+                                                    </td>
+
+                                                    <td className="py-4 px-3 text-center">
                                                         <div className="w-9 h-9 rounded-full bg-slate-950 border border-slate-700 overflow-hidden mx-auto flex items-center justify-center shadow-md">
                                                             {member.profile_image_url ? (
                                                                 <img src={member.profile_image_url} alt={member.full_name} className="w-full h-full object-cover" />
@@ -753,8 +1041,8 @@ export default function ManageMembers() {
                                                         </div>
                                                     </td>
 
-                                                    <td className="py-4 px-6">
-                                                        <div className="font-semibold text-white flex items-center gap-2">
+                                                    <td className="py-4 px-4">
+                                                        <div className="font-semibold text-white flex items-center gap-2 flex-wrap">
                                                             <span>{member.full_name}</span>
                                                             {member.pending_edits && (
                                                                 <span className="bg-amber-500/20 text-amber-400 text-[9px] font-bold px-1.5 py-0.5 rounded border border-amber-500/30 animate-pulse flex items-center gap-1">
@@ -763,27 +1051,28 @@ export default function ManageMembers() {
                                                             )}
                                                         </div>
                                                         <div className="text-slate-400 text-[11px] flex items-center gap-1 mt-0.5">
-                                                            <Mail size={11} className="text-slate-500" />
-                                                            <span>{member.email}</span>
+                                                            <Mail size={11} className="text-slate-500 shrink-0" />
+                                                            <span className="truncate max-w-[220px]">{member.email}</span>
                                                         </div>
                                                     </td>
 
-                                                    <td className="py-4 px-4 font-mono font-semibold text-emerald-400">
+                                                    <td className="py-4 px-4 font-mono font-semibold text-emerald-400 whitespace-nowrap">
                                                         {formattedId}
                                                     </td>
 
-                                                    <td className="py-4 px-4 font-medium text-slate-300">
+                                                    <td className="py-4 px-3 font-medium text-slate-300 text-center">
                                                         {member.batch_year || 'N/A'}
                                                     </td>
 
                                                     <td className="py-4 px-4">
                                                         <button
+                                                            type="button"
                                                             onClick={() => {
                                                                 setCardModalMember(member);
                                                                 setSubscriptionYears(member.card_subscription_years || 1);
                                                                 setCustomYearsInput('');
                                                             }}
-                                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1.5 border shadow-sm ${member.card_status === 'issued'
+                                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1.5 border shadow-sm whitespace-nowrap ${member.card_status === 'issued'
                                                                 ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20'
                                                                 : member.card_status === 'requested'
                                                                     ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500 hover:text-slate-950 animate-pulse'
@@ -816,7 +1105,7 @@ export default function ManageMembers() {
                                                         </span>
                                                     </td>
 
-                                                    <td className="py-4 px-6 text-right">
+                                                    <td className="py-4 px-5 text-right">
                                                         <div className="flex items-center justify-end gap-1.5">
                                                             {member.approval_status !== 'approved' && (
                                                                 <button
@@ -842,14 +1131,16 @@ export default function ManageMembers() {
                                                             )}
                                                             {member.pending_edits && (
                                                                 <button
+                                                                    type="button"
                                                                     onClick={() => setPendingEditsMember(member)}
-                                                                    className="px-2 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500 hover:text-slate-950 text-[11px] font-bold transition-all flex items-center gap-1"
+                                                                    className="px-2 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500 hover:text-slate-950 text-[11px] font-bold transition-all flex items-center gap-1 whitespace-nowrap"
                                                                 >
                                                                     <Edit size={12} /> Review Edits
                                                                 </button>
                                                             )}
 
                                                             <button
+                                                                type="button"
                                                                 onClick={() => setViewMember(member)}
                                                                 className="p-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-white"
                                                                 title="View Profile Details"
@@ -858,6 +1149,7 @@ export default function ManageMembers() {
                                                             </button>
 
                                                             <button
+                                                                type="button"
                                                                 onClick={() => openEditModal(member)}
                                                                 className="p-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-emerald-400 hover:border-emerald-500/50 transition-colors"
                                                                 title="Edit Member Details"
@@ -866,6 +1158,7 @@ export default function ManageMembers() {
                                                             </button>
 
                                                             <button
+                                                                type="button"
                                                                 onClick={() => handleDeleteMember(member.id)}
                                                                 className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
                                                                 title="Delete Member"
@@ -876,17 +1169,166 @@ export default function ManageMembers() {
                                                     </td>
                                                 </tr>
                                             );
-                                        })
-                                    ) : (
-                                        <tr>
-                                            <td colSpan="7" className="py-12 text-center text-slate-500">
-                                                No members found matching your filters.
-                                            </td>
-                                        </tr>
-                                    )}
-                                </tbody>
-                            </table>
-                        </div>
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            {/* Mobile & Tablet Card List (below lg) */}
+                            <div className="lg:hidden divide-y divide-slate-800/70">
+                                {filteredMembers.map((member, index) => {
+                                    const formattedId = getFormattedMemberId(member);
+                                    return (
+                                        <div key={member.id} className="p-4 space-y-3 hover:bg-slate-800/20 transition-colors">
+                                            {/* Top Row: Serial + Avatar + Info + Approval Badge */}
+                                            <div className="flex items-start justify-between gap-3">
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                    <div className="relative shrink-0">
+                                                        <div className="w-11 h-11 rounded-full bg-slate-950 border border-slate-700 overflow-hidden flex items-center justify-center shadow-md">
+                                                            {member.profile_image_url ? (
+                                                                <img src={member.profile_image_url} alt={member.full_name} className="w-full h-full object-cover" />
+                                                            ) : (
+                                                                <span className="text-emerald-400 font-bold text-sm uppercase">
+                                                                    {member.full_name?.charAt(0) || 'U'}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <span className="absolute -top-1 -left-1 min-w-[20px] h-5 px-1 rounded-full bg-slate-900 border border-slate-700 text-[9px] font-mono font-bold text-slate-300 flex items-center justify-center">
+                                                            {index + 1}
+                                                        </span>
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <h3 className="text-sm font-bold text-white truncate">{member.full_name}</h3>
+                                                        <p className="text-[11px] font-mono font-semibold text-emerald-400">{formattedId}</p>
+                                                        <p className="text-[11px] text-slate-400 truncate flex items-center gap-1 mt-0.5">
+                                                            <Mail size={11} className="text-slate-500 shrink-0" />
+                                                            <span className="truncate">{member.email}</span>
+                                                        </p>
+                                                    </div>
+                                                </div>
+
+                                                <span className={`shrink-0 inline-flex items-center text-[10px] font-semibold px-2.5 py-1 rounded-full border ${member.approval_status === 'approved'
+                                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                                    : member.approval_status === 'rejected'
+                                                        ? 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+                                                        : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                                    }`}>
+                                                    <span className="capitalize">{member.approval_status || 'Pending'}</span>
+                                                </span>
+                                            </div>
+
+                                            {/* Meta Chips */}
+                                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                                                <span className="px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800">
+                                                    Batch: <strong className="text-slate-200">{member.batch_year || 'N/A'}</strong>
+                                                </span>
+                                                {member.country && (
+                                                    <span className="px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800">
+                                                        {member.country}{member.district ? ` · ${member.district}` : ''}
+                                                    </span>
+                                                )}
+                                                {member.occupation && (
+                                                    <span className="px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 truncate max-w-[180px]">
+                                                        {member.occupation}
+                                                    </span>
+                                                )}
+                                                {member.pending_edits && (
+                                                    <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold flex items-center gap-1">
+                                                        <AlertCircle size={10} /> Edits Pending
+                                                    </span>
+                                                )}
+                                            </div>
+
+                                            {/* Action Bar */}
+                                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/60">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setCardModalMember(member);
+                                                        setSubscriptionYears(member.card_subscription_years || 1);
+                                                        setCustomYearsInput('');
+                                                    }}
+                                                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 border shadow-sm ${member.card_status === 'issued'
+                                                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                                        : member.card_status === 'requested'
+                                                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse'
+                                                            : member.card_status === 'deactivated'
+                                                                ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                                                                : 'bg-slate-950 text-slate-300 border-slate-700'
+                                                        }`}
+                                                >
+                                                    <CreditCard size={13} />
+                                                    <span>
+                                                        {member.card_status === 'issued'
+                                                            ? 'Active Card'
+                                                            : member.card_status === 'requested'
+                                                                ? 'Card Requested'
+                                                                : member.card_status === 'deactivated'
+                                                                    ? 'Deactivated'
+                                                                    : 'Issue Card'}
+                                                    </span>
+                                                </button>
+
+                                                <div className="flex items-center gap-1.5 flex-wrap">
+                                                    {member.approval_status !== 'approved' && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleApprove(member.id)}
+                                                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-600 hover:text-white text-[11px] font-semibold flex items-center gap-1"
+                                                        >
+                                                            <Check size={13} /> Approve
+                                                        </button>
+                                                    )}
+                                                    {member.approval_status === 'pending' && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleReject(member.id)}
+                                                            className="p-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 hover:bg-rose-600 hover:text-white"
+                                                            title="Reject"
+                                                        >
+                                                            <X size={14} />
+                                                        </button>
+                                                    )}
+                                                    {member.pending_edits && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setPendingEditsMember(member)}
+                                                            className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-bold flex items-center gap-1"
+                                                        >
+                                                            <Edit size={12} /> Edits
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setViewMember(member)}
+                                                        className="p-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 hover:text-white"
+                                                        title="View"
+                                                    >
+                                                        <Eye size={14} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openEditModal(member)}
+                                                        className="p-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 hover:text-emerald-400"
+                                                        title="Edit"
+                                                    >
+                                                        <Edit size={14} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDeleteMember(member.id)}
+                                                        className="p-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400"
+                                                        title="Delete"
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </>
                     )}
                 </div>
 
@@ -918,20 +1360,20 @@ export default function ManageMembers() {
 
                             {/* Card Header */}
                             <div className="flex items-center justify-between border-b border-slate-800/80 pb-3 relative z-10">
-                                <div className="flex items-center gap-3">
-                                    <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center text-white font-black text-sm shadow-md">
-                                        MH
+                                <div className="flex items-center gap-3 min-w-0">
+                                    <div className="w-10 h-10 rounded-xl bg-white p-1 flex items-center justify-center shadow-md shrink-0">
+                                        <img src={logoImg} alt="Majlisul Hamiyyeen Crest" className="w-full h-full object-contain" />
                                     </div>
-                                    <div>
-                                        <h4 className="text-xs font-black text-white uppercase tracking-wider">Majlisul Hamiyyeen</h4>
-                                        <p className="text-[9px] text-emerald-400 font-semibold tracking-widest uppercase">Al Hamiya College OBA</p>
+                                    <div className="min-w-0">
+                                        <h4 className="text-xs font-black text-white uppercase tracking-wider truncate">Majlisul Hamiyyeen</h4>
+                                        <p className="text-[9px] text-emerald-400 font-semibold tracking-widest uppercase truncate">Al Hamiya College OBA</p>
                                     </div>
                                 </div>
-                                <ShieldCheck size={22} className="text-emerald-400" />
+                                <ShieldCheck size={22} className="text-emerald-400 shrink-0" />
                             </div>
 
                             {/* Card Body Info */}
-                            <div className="flex items-center gap-4 relative z-10">
+                            <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 text-center sm:text-left relative z-10">
                                 <div className="w-20 h-20 rounded-2xl bg-slate-950 border-2 border-slate-700 overflow-hidden shrink-0 shadow-inner flex items-center justify-center">
                                     {cardModalMember.profile_image_url ? (
                                         <img src={cardModalMember.profile_image_url} alt={cardModalMember.full_name} className="w-full h-full object-cover" />
@@ -942,13 +1384,15 @@ export default function ManageMembers() {
                                     )}
                                 </div>
 
-                                <div className="space-y-1 text-xs">
-                                    <h3 className="text-sm font-bold text-white leading-snug">{cardModalMember.full_name}</h3>
+                                <div className="space-y-1 text-xs min-w-0">
+                                    <h3 className="text-sm font-bold text-white leading-snug break-words">{cardModalMember.full_name}</h3>
                                     <p className="text-[11px] text-emerald-400 font-mono font-bold">
                                         ID No: {getFormattedMemberId(cardModalMember)}
                                     </p>
                                     <p className="text-[11px] text-slate-400"><strong className="text-slate-300">Batch:</strong> {cardModalMember.batch_year || 'N/A'}</p>
-                                    <p className="text-[11px] text-slate-400"><strong className="text-slate-300">Country:</strong> {cardModalMember.country || 'Sri Lanka'}</p>
+                                    <p className="text-[11px] text-slate-400">
+                                        <strong className="text-slate-300">Location:</strong> {cardModalMember.country || 'Sri Lanka'}{cardModalMember.district ? ` (${cardModalMember.district})` : ''}
+                                    </p>
                                 </div>
                             </div>
 
@@ -1023,7 +1467,7 @@ export default function ManageMembers() {
                         </div>
 
                         {/* ACTION BUTTONS */}
-                        <div className="flex gap-3 pt-2">
+                        <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 pt-2">
                             <button
                                 onClick={() => handleIssueOrActivateCard(cardModalMember)}
                                 disabled={updating}
@@ -1248,12 +1692,10 @@ export default function ManageMembers() {
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block font-medium text-slate-300 mb-1">Country</label>
-                                    <input
-                                        type="text"
-                                        name="country"
-                                        value={editFormData.country}
-                                        onChange={handleEditFormChange}
-                                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                                    <CountrySelect
+                                        value={editFormData.country || ''}
+                                        onChange={(val) => setEditFormData((prev) => ({ ...prev, country: val }))}
+                                        placeholder="Select country..."
                                     />
                                 </div>
                                 <div>
