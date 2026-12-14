@@ -38,7 +38,13 @@ import { SRI_LANKA_DISTRICTS } from '../../data/countries';
 import CountrySelect from '../../components/ui/CountrySelect';
 import { supabase } from '../../supabaseClient';
 import { useToast } from '../../components/ui/ToastProvider';
-import { uploadImageSmart, generateUniqueSlug, isValidHttpUrl } from '../../utils/imageUtils';
+import {
+    uploadImageSmart,
+    generateUniqueSlug,
+    isValidHttpUrl,
+    isLikelyImageFile,
+    snapshotFileToMemory,
+} from '../../utils/imageUtils';
 
 export default function MemberDashboard() {
     const navigate = useNavigate();
@@ -336,19 +342,24 @@ export default function MemberDashboard() {
 
     // --- Multi-photo helpers for the article submission modal ---
 
-    const handleArticleFilesSelected = (e) => {
-        const files = Array.from(e.target.files || []).filter((f) => f.type?.startsWith('image/'));
+    const handleArticleFilesSelected = async (e) => {
+        const files = Array.from(e.target.files || []).filter((f) => isLikelyImageFile(f));
+        if (articleFileInputRef.current) articleFileInputRef.current.value = '';
         if (files.length === 0) return;
 
-        const newEntries = files.map((file) => ({
-            id: crypto.randomUUID(),
-            source: 'file',
-            file,
-            previewUrl: URL.createObjectURL(file),
-        }));
+        const newEntries = await Promise.all(
+            files.map(async (rawFile) => {
+                const safeFile = await snapshotFileToMemory(rawFile);
+                return {
+                    id: crypto.randomUUID(),
+                    source: 'file',
+                    file: safeFile,
+                    previewUrl: URL.createObjectURL(safeFile),
+                };
+            })
+        );
 
         setPendingArticleImages((prev) => [...prev, ...newEntries]);
-        if (articleFileInputRef.current) articleFileInputRef.current.value = '';
     };
 
     const handleAddArticleImageUrl = () => {

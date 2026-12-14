@@ -27,6 +27,8 @@ import {
     uploadImageSmart,
     deleteStorageImageIfOwned,
     isValidHttpUrl,
+    isLikelyImageFile,
+    snapshotFileToMemory,
 } from '../../../utils/imageUtils';
 
 const DEFAULT_CATEGORIES = ['Events', 'Campus', 'Graduation', 'Sports', 'Gatherings'];
@@ -214,26 +216,32 @@ export default function ManageImages() {
         setShowUploadModal(false);
     };
 
-    const handleFilesSelected = (e) => {
+    const handleFilesSelected = async (e) => {
         const files = Array.from(e.target.files || []);
+        if (fileInputRef.current) fileInputRef.current.value = '';
         if (files.length === 0) return;
 
-        const validFiles = files.filter((f) => f.type?.startsWith('image/'));
+        const validFiles = files.filter((f) => isLikelyImageFile(f));
         if (validFiles.length < files.length) {
             toast.warning('Some non-image files were skipped.');
         }
+        if (validFiles.length === 0) return;
 
-        const newEntries = validFiles.map((file) => ({
-            id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            file,
-            url: null,
-            previewUrl: URL.createObjectURL(file),
-            isObjectUrl: true,
-            title: file.name.replace(/\.[^/.]+$/, ''),
-        }));
+        const newEntries = await Promise.all(
+            validFiles.map(async (rawFile) => {
+                const safeFile = await snapshotFileToMemory(rawFile);
+                return {
+                    id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                    file: safeFile,
+                    url: null,
+                    previewUrl: URL.createObjectURL(safeFile),
+                    isObjectUrl: true,
+                    title: (rawFile.name || 'Photo').replace(/\.[^/.]+$/, ''),
+                };
+            })
+        );
 
         setPendingFiles((prev) => [...prev, ...newEntries]);
-        if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
     const handleAddImageUrl = () => {

@@ -1,58 +1,195 @@
 import { supabase } from '../supabaseClient';
 
+const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
+
 /**
- * Compress an image File using an offscreen Canvas to keep uploads fast and lightweight.
- * Returns a Blob (JPEG/WebP) and a compressed dataUrl fallback.
+ * Check if a File or Blob is an image (handles Android pickers that sometimes omit file.type).
  */
-export const compressImageFile = (file, { maxDimension = 1400, quality = 0.82 } = {}) =>
+export const isLikelyImageFile = (file) => {
+    if (!file) return false;
+    if (file.type && file.type.startsWith('image/')) return true;
+    if (typeof file.name === 'string' && IMAGE_EXT_REGEX.test(file.name)) return true;
+    return false;
+};
+
+/**
+ * Copy a File's bytes into an in-memory Blob/File immediately at selection time.
+ * On Android Chrome & iOS Safari, temporary content:// URIs from the photo picker can be
+ * revoked if the user switches apps (e.g., to copy text) before clicking Save.
+ * Snapshotting the bytes into RAM prevents "Failed to read image file" (NotReadableError).
+ */
+export const snapshotFileToMemory = async (file) => {
+    if (!file) return file;
+    try {
+        const buffer = await file.arrayBuffer();
+        const mimeType =
+            file.type && file.type.startsWith('image/')
+                ? file.type
+                : 'image/jpeg';
+        const safeName = file.name || `photo-${Date.now()}.jpg`;
+        try {
+            return new File([buffer], safeName, {
+                type: mimeType,
+                lastModified: file.lastModified || Date.now(),
+            });
+        } catch {
+            return new Blob([buffer], { type: mimeType });
+        }
+    } catch {
+        // Fallback: try FileReader.readAsArrayBuffer
+        try {
+            const buffer = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(new Error('ArrayBuffer read failed'));
+                reader.readAsArrayBuffer(file);
+            });
+            const mimeType =
+                file.type && file.type.startsWith('image/')
+                    ? file.type
+                    : 'image/jpeg';
+            return new Blob([buffer], { type: mimeType });
+        } catch {
+            return file;
+        }
+    }
+};
+
+const blobToDataUrl = (blob) =>
     new Promise((resolve, reject) => {
-        if (!file || !file.type?.startsWith('image/')) {
-            reject(new Error('Please select a valid image file.'));
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Failed to convert image to data URL.'));
+        reader.readAsDataURL(blob);
+    });
+
+const drawSourceToCompressedJpeg = (source, srcWidth, srcHeight, { maxDimension, quality }) =>
+    new Promise((resolve, reject) => {
+        let width = srcWidth || maxDimension;
+        let height = srcHeight || maxDimension;
+
+        if (width > maxDimension || height > maxDimension) {
+            if (width > height) {
+                height = Math.max(1, Math.round((height * maxDimension) / width));
+                width = maxDimension;
+            } else {
+                width = Math.max(1, Math.round((width * maxDimension) / height));
+                height = maxDimension;
+            }
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+            reject(new Error('Canvas context unavailable.'));
             return;
         }
 
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error('Failed to read image file.'));
-        reader.onload = (event) => {
-            const img = new Image();
-            img.onerror = () => reject(new Error('Invalid or corrupted image file.'));
-            img.onload = () => {
-                let { width, height } = img;
-                if (width > maxDimension || height > maxDimension) {
-                    if (width > height) {
-                        height = Math.round((height * maxDimension) / width);
-                        width = maxDimension;
-                    } else {
-                        width = Math.round((width * maxDimension) / height);
-                        height = maxDimension;
-                    }
-                }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(source, 0, 0, width, height);
 
-                const canvas = document.createElement('canvas');
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext('2d');
-                if (!ctx) {
-                    reject(new Error('Canvas context unavailable.'));
-                    return;
-                }
+        const outputType = 'image/jpeg';
+        let dataUrl = '';
+        try {
+            dataUrl = canvas.toDataURL(outputType, quality);
+        } catch {
+            dataUrl = '';
+        }
 
-                ctx.drawImage(img, 0, 0, width, height);
-                const outputType = 'image/jpeg';
-                const dataUrl = canvas.toDataURL(outputType, quality);
-
-                canvas.toBlob(
-                    (blob) => {
-                        resolve({ blob, dataUrl, ext: 'jpg', contentType: outputType });
-                    },
-                    outputType,
-                    quality
-                );
-            };
-            img.src = event.target.result;
-        };
-        reader.readAsDataURL(file);
+        canvas.toBlob(
+            (blob) => {
+                // Free canvas backing store on mobile
+                canvas.width = 0;
+                canvas.height = 0;
+                resolve({ blob, dataUrl, ext: 'jpg', contentType: outputType });
+            },
+            outputType,
+            quality
+        );
     });
+
+const loadImageFromUrl = (url) =>
+    new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Failed to decode image.'));
+        img.src = url;
+    });
+
+/**
+ * Compress an image File/Blob using an offscreen Canvas to keep uploads fast and lightweight.
+ * Uses a multi-tier mobile-safe pipeline (createImageBitmap -> ObjectURL -> FileReader -> raw Blob fallback).
+ */
+export const compressImageFile = async (file, { maxDimension = 1400, quality = 0.82 } = {}) => {
+    if (!file || (!(file instanceof Blob) && !isLikelyImageFile(file))) {
+        throw new Error('Please select a valid image file.');
+    }
+
+    // Tier 1: createImageBitmap (fastest, lowest memory, auto-handles EXIF orientation on mobile)
+    if (typeof createImageBitmap === 'function') {
+        try {
+            const bitmap = await createImageBitmap(file);
+            try {
+                return await drawSourceToCompressedJpeg(bitmap, bitmap.width, bitmap.height, {
+                    maxDimension,
+                    quality,
+                });
+            } finally {
+                if (typeof bitmap.close === 'function') bitmap.close();
+            }
+        } catch {
+            // Fall through to Tier 2
+        }
+    }
+
+    // Tier 2: URL.createObjectURL + HTMLImageElement (avoids huge base64 memory spike)
+    let objectUrl = null;
+    try {
+        objectUrl = URL.createObjectURL(file);
+        const img = await loadImageFromUrl(objectUrl);
+        return await drawSourceToCompressedJpeg(
+            img,
+            img.naturalWidth || img.width,
+            img.naturalHeight || img.height,
+            { maxDimension, quality }
+        );
+    } catch {
+        // Fall through to Tier 3
+    } finally {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+
+    // Tier 3: FileReader.readAsDataURL + HTMLImageElement
+    try {
+        const rawDataUrl = await blobToDataUrl(file);
+        const img = await loadImageFromUrl(rawDataUrl);
+        return await drawSourceToCompressedJpeg(
+            img,
+            img.naturalWidth || img.width,
+            img.naturalHeight || img.height,
+            { maxDimension, quality }
+        );
+    } catch {
+        // Fall through to Tier 4
+    }
+
+    // Tier 4: Raw Blob fallback (if image is valid bytes e.g. HEIC/unusual format, still allow storage upload)
+    try {
+        const buffer = await file.arrayBuffer();
+        const contentType = file.type && file.type.startsWith('image/') ? file.type : 'image/jpeg';
+        const ext = (contentType.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+        const rawBlob = new Blob([buffer], { type: contentType });
+        const dataUrl = await blobToDataUrl(rawBlob).catch(() => '');
+        return { blob: rawBlob, dataUrl, ext, contentType };
+    } catch {
+        throw new Error(
+            'Could not read one of the selected photos. Please remove and re-select it from your gallery.'
+        );
+    }
+};
 
 /**
  * Upload an image to Supabase Storage (compressed first).

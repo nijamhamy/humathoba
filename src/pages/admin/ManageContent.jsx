@@ -33,6 +33,8 @@ import {
     generateUniqueSlug,
     formatDateSafe,
     isValidHttpUrl,
+    isLikelyImageFile,
+    snapshotFileToMemory,
 } from '../../utils/imageUtils';
 
 const TABS = [
@@ -206,25 +208,33 @@ export default function ManageContent() {
         setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
     };
 
-    const handleFilesSelected = (e) => {
+    const handleFilesSelected = async (e) => {
         const files = Array.from(e.target.files || []);
+        if (fileInputRef.current) fileInputRef.current.value = '';
         if (files.length === 0) return;
 
-        const validFiles = files.filter((f) => f.type?.startsWith('image/'));
+        const validFiles = files.filter((f) => isLikelyImageFile(f));
         if (validFiles.length < files.length) {
             toast.warning('Some non-image files were skipped.');
         }
+        if (validFiles.length === 0) return;
 
-        const newEntries = validFiles.map((file) => ({
-            id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            file,
-            url: null,
-            previewUrl: URL.createObjectURL(file),
-            isObjectUrl: true,
-        }));
+        // Immediately snapshot file bytes into RAM so Android/iOS photo-picker URIs
+        // cannot expire while the user types or switches apps before saving.
+        const newEntries = await Promise.all(
+            validFiles.map(async (rawFile) => {
+                const safeFile = await snapshotFileToMemory(rawFile);
+                return {
+                    id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                    file: safeFile,
+                    url: null,
+                    previewUrl: URL.createObjectURL(safeFile),
+                    isObjectUrl: true,
+                };
+            })
+        );
 
         setPendingImages((prev) => [...prev, ...newEntries]);
-        if (fileInputRef.current) fileInputRef.current.value = '';
     };
 
     const handleAddImageUrl = () => {
