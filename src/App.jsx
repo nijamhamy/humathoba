@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom';
 
 // Route Protection
 import ProtectedRoute from './components/common/ProtectedRoute';
@@ -36,15 +36,22 @@ import AdminNotifications from './pages/admin/AdminNotifications';
 import AdminAdmission from './pages/admin/AdminAdmission';
 
 function ScrollToTop() {
-  const { pathname } = useLocation();
+  const { pathname, hash, search } = useLocation();
+  const navigate = useNavigate();
 
+  // Safety net: if Supabase redirects to "/" with a password recovery hash or otp_expired error,
+  // route automatically to /reset-password preserving the hash/query.
   useEffect(() => {
+    if (pathname === '/' && (hash.includes('type=recovery') || hash.includes('error_code=otp_expired'))) {
+      navigate(`/reset-password${search}${hash}`, { replace: true });
+      return;
+    }
     window.scrollTo({
       top: 0,
       left: 0,
       behavior: 'instant',
     });
-  }, [pathname]);
+  }, [pathname, hash, search, navigate]);
 
   return null;
 }
